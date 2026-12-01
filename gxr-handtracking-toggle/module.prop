@@ -1,6 +1,6 @@
 id=gxr-handtracking-toggle
 name=Galaxy XR hand tracking toggle
-version=v1.0.0
-versionCode=3
+version=v1.1.0
+versionCode=4
 author=compdoge
-description=Action button toggles whether the Galaxy XR can switch its active input mode to hand tracking, by live-patching two instructions in surfaceflinger's own process memory (never a file on disk). Confirmed live: releasing a controller's grip no longer switches to HAND and no longer suspends the controllers while disabled. Not remembered across reboot: press Action again after a reboot.
+description=Action button toggles whether the Galaxy XR switches to hand tracking when you release the grips, by live-patching process memory (never a file on disk): surfaceflinger's CPM (fixes OpenXR apps such as Steam Link) and, since v1.1.0, the system UI's own input transition (fixes controller models vanishing in the home area). Not remembered across reboot: press Action again after a reboot.

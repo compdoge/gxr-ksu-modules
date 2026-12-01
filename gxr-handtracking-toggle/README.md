@@ -11,6 +11,58 @@ longer switches the active input mode to HAND and no longer suspends the
 controller - tracking continues through the grip release. Pressing Action
 again restores stock behaviour.
 
+## v1.1.0 - home area fix (second patch)
+
+v1.0.0 fixed OpenXR apps (Steam Link): controllers kept tracking on grip
+release. In the **home area / system UI**, though, releasing the grips still
+made the controller models fade out and controller input stop - and hands
+never appeared, because CPM had (correctly) refused HAND.
+
+Live log on 2026-11-28 with the v1.0.0 patch active showed why: the system UI
+process (`com.android.systemui`) makes its **own** local decision from the
+grip bits, without asking CPM:
+
+```
+CpmInput: XRControllerDevice: updateGripState 0 for deviceType hand_controller_right
+SpaceFlingerInput: Auto transition triggered for current input mode CONTROLLER
+SpaceFlingerInput: Input mode changed with primary input mode=RAYCAST_HANDS, ...
+PhysicalControllerPlatform: Input mode changed from CONTROLLER. Requesting FadeOut
+```
+
+That code is `spaceflinger::InputTransitionManager::CheckCurrentInputModeIsUsable`
+in `/system_ext/lib64/libspaceflinger_jni_vulkan.so` (sha256
+`7c72d2bd2284223877d5d5701fb69206fd2a202fa4867650b606c9245ff36fc5`, pinned in `common.sh`). For the CONTROLLER mode it
+asks `ControllerDevice::isRequestingActivation` (= any controller *gripped*);
+if false it auto-transitions to the natural mode (hands).
+
+v1.1.0 patches 5 instructions in that CONTROLLER case only, live in the
+system UI process's memory:
+
+| vaddr (= file offset) | original | patched |
+|---|---|---|
+| `0x4DB45C4` (20 bytes) | `adrp/ldr/bl IsEnabled(force flag)/tbnz/ldr x0,[x19,#0x80]` | `ldr x0,[x19,#0x80]; ldr x8,[x0]; ldr x8,[x8,#0x58]; blr x8; b 0x4DB45E4` |
+
+Effect: "controller usable" now means `ControllerDevice::isEligibleForActivation`
+(vtable +0x58: force flag OR any controller **connected**) instead of "any
+controller gripped". A released but connected controller stays the active
+input; a powered-off / disconnected controller still falls back to hands.
+Regrip and every other mode use untouched code. Evidence (offline, from the
+pulled lib): vtable `_ZTVN12spaceflinger16ControllerDeviceE` slots +0x50 /
++0x58 resolve to `isRequestingActivation` / `isEligibleForActivation`; the
+constructor stores the `ControllerDevice&` at `this+0x80`; the original 20
+bytes occur exactly once in the file.
+
+One Action press now handles both targets. Direction is decided from the live
+bytes: if every target is already patched it reverts all; otherwise it patches
+whichever targets are stock. So if only the system UI restarted (which puts
+just that target back to stock), one press re-applies it instead of toggling
+surfaceflinger off. The system UI restarts more often than surfaceflinger, so
+if controllers start fading in home again, press Action once.
+
+Status of the v1.1.0 system UI patch: **not yet tested live** (offline
+analysis plus a read-only live check that the address and original bytes
+match).
+
 ## How it works (replaces the v0.1 mechanism)
 
 v0.1 tried disabling the hand-tracking DNN (`perceptionhost`). A live
@@ -97,11 +149,14 @@ mechanism:
    `host_config.json` replacement and restarts `perceptionhost`), and reverts
    this version's own patch if it happens to already be applied, so you always
    start from a clean stock state.
-3. Reboot to activate (KernelSU loads modules at boot). Installing changes
-   nothing: hand-switching stays stock until you press Action.
+3. Soft reboot from the KernelSU Manager to activate (KernelSU loads modules
+   in its boot stages, which a soft reboot runs). Installing changes nothing:
+   hand-switching stays stock until you press Action.
 4. Press **Action** on the module. The output shows the new state and checks.
 
-After a reboot you must enter your PIN on the headset before ADB works again.
+A soft reboot needs no PIN and keeps root; ADB reconnects by itself. Only a
+FULL reboot needs your PIN on the headset before ADB works again.
+Either kind of reboot clears the live patches: press Action again afterwards.
 
 ## Manual recovery
 
@@ -129,6 +184,8 @@ pidof surfaceflinger
 | `uninstall.sh` | revert the patch if active |
 | `payload/sf_setinputmode_orig.bin` | the 8 original bytes at the patch offset |
 | `payload/sf_setinputmode_patched.bin` | the 8 patched bytes |
+| `payload/sysui_controllerusable_orig.bin` | the 20 original bytes in libspaceflinger_jni_vulkan.so |
+| `payload/sysui_controllerusable_patched.bin` | the 20 patched bytes |
 
 Log: `/data/local/tmp/gxr-handtracking-toggle.log` (appended).
 
@@ -142,7 +199,7 @@ again to restore stock behaviour.
 ## Packaging
 
 ```sh
-python tools/make_module_zip.py gxr-handtracking-toggle dist/gxr-handtracking-toggle-v1.0.0.zip
+python tools/make_module_zip.py gxr-handtracking-toggle dist/gxr-handtracking-toggle-v1.1.0.zip
 ```
 
 The script writes forward-slash entry names with `module.prop` at the zip root.

@@ -40,40 +40,17 @@ rm -f /data/adb/gxr-handtracking-toggle/state \
       /data/adb/gxr-handtracking-toggle/host_config.json \
       /data/adb/gxr-handtracking-toggle/boot_pending 2>/dev/null
 
-# --- Make sure a (re)install never leaves the new surfaceflinger patch applied
-# behind the scenes: if it is currently active, revert it so the device always
-# starts from stock right after install/update.
+# --- Make sure a (re)install never leaves either live patch (surfaceflinger
+# or system UI) applied behind the scenes: if one is currently active, revert
+# it so the device always starts from stock right after install/update.
 MODDIR=$MODPATH
 . "$MODDIR/common.sh"
-if gate_ok && math_ok; then
-  PID=$(sf_pid)
-  if [ -n "$PID" ]; then
-    BIAS=$(sf_load_bias "$PID")
-    if [ -n "$BIAS" ]; then
-      ADDR=$(bb_math "$BIAS + $PATCH_FILE_OFFSET")
-      if [ -n "$ADDR" ]; then
-        CHK=/data/local/tmp/gxr-ht-install-check.bin
-        dd if=/proc/$PID/mem bs=1 skip=$ADDR count=$PATCH_LEN of="$CHK" 2>/dev/null
-        if [ -s "$CHK" ] && cmp -s "$CHK" "$PATCHED_REF"; then
-          ui_print "- an active hand-tracking patch was found; reverting it before install"
-          dd if="$ORIG_REF" of=/proc/$PID/mem bs=1 seek=$ADDR conv=notrunc 2>/dev/null
-          dd if=/proc/$PID/mem bs=1 skip=$ADDR count=$PATCH_LEN of="$CHK" 2>/dev/null
-          if cmp -s "$CHK" "$ORIG_REF"; then
-            ui_print "  reverted: hand tracking is back to stock"
-          else
-            ui_print "  WARNING: could not confirm the revert - see the README"
-          fi
-        fi
-        rm -f "$CHK"
-      fi
-    fi
-  fi
-fi
+revert_all
 
 ui_print "- gxr-handtracking-toggle: Galaxy XR hand tracking toggle installed"
 ui_print "  stock behaviour until you press Action - nothing is changed by installing"
-ui_print "  reboot to activate (KernelSU modules load at boot)"
+ui_print "  soft reboot from the KernelSU Manager to activate (no PIN needed)"
 ui_print "  Action: toggles whether the headset can switch to hand tracking"
-ui_print "  this patches only surfaceflinger's own live memory - never a file on disk"
-ui_print "  NOT remembered across reboot: press Action again after each reboot"
-ui_print "  rollback: press Action again, or disable the module (reboot restores stock)"
+ui_print "  patches only live memory of surfaceflinger and system UI - never a file"
+ui_print "  NOT remembered across any reboot or soft reboot: press Action again after"
+ui_print "  rollback: press Action again, or disable the module (a soft reboot restores stock)"

@@ -1,47 +1,72 @@
 #!/system/bin/sh
-# gxr-handtracking-toggle (v0.2.0) - shared helpers. SOURCED by the other
+# gxr-handtracking-toggle (v1.1.0) - shared helpers. SOURCED by the other
 # scripts; the caller must set MODDIR first.
 #
-# Mechanism: patch TWO INSTRUCTIONS in the LIVE memory of the running
-# surfaceflinger process (/system/bin/surfaceflinger, which hosts the XR "CPM"
-# input code). The patched function, XRInputManager::setInputModeType, is made
-# to refuse every request to switch the active input mode to HAND, so a grip
-# release can no longer hand tracking away from a controller. Every other
-# mode (CONTROLLER, EYE, AUTO, ...) is untouched. Confirmed by reverse
-# engineering + a live grip-release capture that the HAND switch (and the
-# controller suspend that follows it) is requested over Binder from OUTSIDE
-# surfaceflinger and simply applied here - this is the only place found so far
-# that can refuse it locally.
+# Two live-memory patches, applied and reverted together by one Action press.
+# Neither ever touches a file on disk - only the running process's own memory,
+# through /proc/<pid>/mem.
 #
-# The ELF's file offset equals its vaddr for every LOAD segment (p_offset ==
-# p_vaddr), so the live runtime address is always:
-#   load_bias (from /proc/<pid>/maps) + PATCH_FILE_OFFSET
-# recomputed every time, because ASLR gives surfaceflinger a new load address
-# on every boot (and on the rare crash-respawn).
+#   sf    - /system/bin/surfaceflinger (the XR "CPM" input code).
+#           XRInputManager::setInputModeType is made to refuse every request
+#           to switch the active input mode to HAND, so CPM never suspends the
+#           controllers / starts hand tracking on a grip release. This is what
+#           fixes OpenXR apps such as Steam Link (v1.0.0 behaviour).
 #
-# NEVER touches the file on disk: only the live process's own memory, read via
-# /proc/<pid>/mem. A reboot (or a crash-respawn, if one ever happened) always
-# restores stock behaviour, because nothing persists. There is deliberately NO
-# boot-time re-apply in this version: press Action again after a reboot.
+#   sysui - /system_ext/lib64/libspaceflinger_jni_vulkan.so inside
+#           com.android.systemui (the home / system UI space). Its own
+#           InputTransitionManager decides LOCALLY, from grip bits only, that a
+#           released controller is "not usable" and auto-transitions the system
+#           UI to RAYCAST_HANDS, fading the controller models out and dropping
+#           controller pointer input - even when CPM refused HAND. Patched
+#           function: InputTransitionManager::CheckCurrentInputModeIsUsable,
+#           CONTROLLER case. Stock: usable = force-flag || any controller
+#           GRIPPED (ControllerDevice::isRequestingActivation, vtable+0x50).
+#           Patched: usable = ControllerDevice::isEligibleForActivation
+#           (vtable+0x58) = force-flag || any controller CONNECTED. So a
+#           released-but-connected controller stays the active input; a
+#           disconnected/powered-off controller still falls back to hands.
 #
-# Fail closed: nothing is written unless the device/build match, the live
-# surfaceflinger binary's whole-file hash matches the pinned one, the 64-bit
-# arithmetic needed to compute the address passes a self-check, and the live
-# 8 bytes at the computed address match EXACTLY one of the two shipped
-# reference files. The write is re-read afterwards to confirm it stuck, and
-# the process's pid is checked before and after to catch a crash.
+# For both ELFs the executable LOAD segment has p_offset == p_vaddr, so the
+# live address is always:
+#   (start - file_offset of the r-xp mapping in /proc/<pid>/maps) + PATCH_OFF
+# recomputed every press, because ASLR moves both on every process start.
+#
+# Fail closed, per target: nothing is written unless the device/build match,
+# the whole backing file's SHA-256 matches the pinned one, the 64-bit
+# arithmetic self-check passes, and the live bytes at the computed address
+# match EXACTLY the shipped original or patched reference. Every write is read
+# back, and the pid is checked before and after to catch a crash.
+#
+# A reboot, or a restart of that process, always comes back stock for that
+# target, because nothing persists. No boot-time re-apply: press Action again.
 
-TARGET_FILE=/system/bin/surfaceflinger
 STATE_DIR=/data/adb/gxr-handtracking-toggle
 LOG=/data/local/tmp/gxr-handtracking-toggle.log
-PATCH_LEN=8
-PATCH_FILE_OFFSET=0x285EBC
-ORIG_REF=$MODDIR/payload/sf_setinputmode_orig.bin
-PATCHED_REF=$MODDIR/payload/sf_setinputmode_patched.bin
 
 PIN_DEVICE=xrvst2
 PIN_INCREMENTAL=I610UEU2AZF3
-PIN_BINARY_SHA=21c9cfe2da316536439871a3e95ca68a74ba5dcab45abc92a29821f62275158d
+
+TARGETS="sf sysui"
+
+# --- target: sf (surfaceflinger, CPM setInputModeType)
+sf_PROC=surfaceflinger
+sf_FILE=/system/bin/surfaceflinger
+sf_SHA=21c9cfe2da316536439871a3e95ca68a74ba5dcab45abc92a29821f62275158d
+sf_OFF=0x285EBC
+sf_LEN=8
+sf_ORIG=$MODDIR/payload/sf_setinputmode_orig.bin
+sf_PATCHED=$MODDIR/payload/sf_setinputmode_patched.bin
+sf_DESC="surfaceflinger CPM (OpenXR apps, e.g. Steam Link)"
+
+# --- target: sysui (com.android.systemui, home/system UI input transitions)
+sysui_PROC=com.android.systemui
+sysui_FILE=/system_ext/lib64/libspaceflinger_jni_vulkan.so
+sysui_SHA=7c72d2bd2284223877d5d5701fb69206fd2a202fa4867650b606c9245ff36fc5
+sysui_OFF=0x4DB45C4
+sysui_LEN=20
+sysui_ORIG=$MODDIR/payload/sysui_controllerusable_orig.bin
+sysui_PATCHED=$MODDIR/payload/sysui_controllerusable_patched.bin
+sysui_DESC="system UI input transitions (home area)"
 
 ECHO=0
 
@@ -55,84 +80,130 @@ gate_ok() {
     [ "$(getprop ro.build.version.incremental)" = "$PIN_INCREMENTAL" ]
 }
 
-# surfaceflinger's own shell arithmetic ($(( ))) is only 32-bit on this device
-# and silently wraps on addresses this large - verified empirically. KernelSU's
-# bundled busybox ash does real 64-bit arithmetic; fall back to a PATH busybox
-# if that exact path is missing. math_ok() proves it before any address math is
-# trusted, with a value picked specifically to overflow 32 bits.
+# The device's own shell arithmetic ($(( ))) is only 32-bit and silently wraps
+# on addresses this large - verified empirically. KernelSU's bundled busybox
+# ash does real 64-bit arithmetic; fall back to a PATH busybox if that exact
+# path is missing. math_ok() proves it before any address math is trusted.
 BB=/data/adb/ksu/bin/busybox
 [ -x "$BB" ] || BB=busybox
 bb_math() { "$BB" ash -c "echo \$(( $1 ))" 2>/dev/null; }
 math_ok() { [ "$(bb_math '0x100000000 + 0x1')" = "4294967297" ]; }
 
-sf_pid() { pidof surfaceflinger 2>/dev/null; }
+# tv <target> <FIELD> - read a per-target variable, e.g. tv sf FILE
+tv() { eval "echo \"\$${1}_$2\""; }
 
-# Load bias: find the EXECUTABLE (r-xp) mapping backed by TARGET_FILE in the
-# process's own maps, then bias = mapping_start - mapping_file_offset. Echoes a
-# decimal number, or nothing on any failure.
-sf_load_bias() {
-  pid=$1
-  line=$(grep -m1 "r-xp.*$TARGET_FILE\$" "/proc/$pid/maps" 2>/dev/null)
+t_pid() { pidof "$(tv "$1" PROC)" 2>/dev/null | awk '{print $1}'; }
+
+# t_addr <target> <pid> - echo the live decimal address of the patch, or
+# nothing on failure. Uses the EXECUTABLE (r-xp) mapping backed by the file.
+t_addr() {
+  file=$(tv "$1" FILE)
+  line=$(grep -m1 "r-xp.*$file\$" "/proc/$2/maps" 2>/dev/null)
   [ -n "$line" ] || return 1
   range=$(echo "$line" | awk '{print $1}')
   off_hex=$(echo "$line" | awk '{print $3}')
   start_hex=${range%-*}
   [ -n "$start_hex" ] && [ -n "$off_hex" ] || return 1
-  bb_math "0x$start_hex - 0x$off_hex"
+  bias=$(bb_math "0x$start_hex - 0x$off_hex")
+  [ -n "$bias" ] || return 1
+  bb_math "$bias + $(tv "$1" OFF)"
 }
 
-# One Action press: read the live 8 bytes, decide direction from what they
-# actually are, write the other reference file, verify. Sets NEWSTATE to
-# "enabled" (stock, hands can be switched to) or "disabled" (patched, hands
-# cannot be switched to) on success.
-sf_toggle() {
+# t_read <target> <pid> <addr> <outfile>
+t_read() {
+  dd if=/proc/$2/mem bs=1 skip=$3 count=$(tv "$1" LEN) of="$4" 2>/dev/null
+  [ -s "$4" ]
+}
+
+# t_state <target> - sets T_PID, T_ADDR, T_STATE (stock|patched|unknown|absent)
+# and T_WHY. Read-only.
+t_state() {
+  T_PID=; T_ADDR=; T_STATE=unknown; T_WHY=
+  t=$1
+  [ -f "$(tv "$t" ORIG)" ] && [ -f "$(tv "$t" PATCHED)" ] ||
+    { T_WHY="reference payload files missing from the module"; return 1; }
+  got=$(sha256sum "$(tv "$t" FILE)" 2>/dev/null | cut -d' ' -f1)
+  [ "$got" = "$(tv "$t" SHA)" ] ||
+    { T_WHY="$(tv "$t" FILE) hash is not the pinned one ($got)"; return 1; }
+  T_PID=$(t_pid "$t")
+  [ -n "$T_PID" ] || { T_STATE=absent; T_WHY="$(tv "$t" PROC) is not running"; return 1; }
+  T_ADDR=$(t_addr "$t" "$T_PID")
+  [ -n "$T_ADDR" ] || { T_WHY="could not compute address from /proc/$T_PID/maps"; return 1; }
+  mkdir -p "$STATE_DIR"
+  cur=$STATE_DIR/${t}_cur.bin
+  t_read "$t" "$T_PID" "$T_ADDR" "$cur" ||
+    { T_WHY="could not read live bytes at $T_ADDR (pid $T_PID)"; return 1; }
+  if cmp -s "$cur" "$(tv "$t" ORIG)"; then T_STATE=stock
+  elif cmp -s "$cur" "$(tv "$t" PATCHED)"; then T_STATE=patched
+  else T_WHY="live bytes at $T_ADDR are neither the pinned original nor patched pattern"; return 1
+  fi
+  return 0
+}
+
+# t_write <target> <stock|patched> - only call right after a successful
+# t_state for the same target. Writes, reads back, checks the pid.
+t_write() {
+  t=$1
+  if [ "$2" = patched ]; then src=$(tv "$t" PATCHED); else src=$(tv "$t" ORIG); fi
+  pid=$T_PID; addr=$T_ADDR
+  dd if="$src" of=/proc/$pid/mem bs=1 seek=$addr conv=notrunc 2>/dev/null
+  after=$STATE_DIR/${t}_after.bin
+  t_read "$t" "$pid" "$addr" "$after"
+  if ! cmp -s "$after" "$src"; then
+    out "[$t] WARNING: write did not verify (expected $(od -An -tx1 "$src" | tr -d ' \n'), got $(od -An -tx1 "$after" 2>/dev/null | tr -d ' \n'))"
+    return 1
+  fi
+  newpid=$(t_pid "$t")
+  if [ "$newpid" != "$pid" ]; then
+    out "[$t] WARNING: $(tv "$t" PROC) pid changed during the write ($pid -> $newpid) - it may have restarted, which reverts that target to stock"
+    return 1
+  fi
+  out "[$t] verified: pid $pid at $addr now $2"
+  return 0
+}
+
+# revert_all - put every target that is currently patched back to stock.
+# Used by the installer and uninstaller. Silent best effort, never fails.
+revert_all() {
+  gate_ok && math_ok || return 0
+  for t in $TARGETS; do
+    if t_state "$t" && [ "$T_STATE" = patched ]; then
+      t_write "$t" stock && out "[$t] reverted to stock"
+    fi
+  done
+  return 0
+}
+
+# One Action press. Direction is decided from the REAL live bytes:
+#   every target already patched -> revert all to stock (hands enabled)
+#   otherwise                    -> patch every target that is stock
+# so a press after a system UI restart (which puts only that target back to
+# stock) re-applies it instead of toggling the others off.
+# Sets NEWSTATE to "enabled" or "disabled" on success.
+ht_toggle() {
   gate_ok || { out "refused: not $PIN_DEVICE / $PIN_INCREMENTAL"; return 1; }
   math_ok || { out "refused: 64-bit arithmetic self-check failed (busybox missing/broken)"; return 1; }
-  [ -f "$ORIG_REF" ] && [ -f "$PATCHED_REF" ] ||
-    { out "refused: reference payload files missing from the module"; return 1; }
 
-  got_sha=$(sha256sum "$TARGET_FILE" 2>/dev/null | cut -d' ' -f1)
-  [ "$got_sha" = "$PIN_BINARY_SHA" ] ||
-    { out "refused: $TARGET_FILE hash is not the pinned one ($got_sha)"; return 1; }
+  all_patched=1
+  for t in $TARGETS; do
+    if ! t_state "$t"; then
+      out "refused: [$t] $T_WHY - nothing was written to any target"
+      return 1
+    fi
+    out "[$t] $(tv "$t" DESC): pid=$T_PID addr=$T_ADDR state=$T_STATE"
+    [ "$T_STATE" = patched ] || all_patched=0
+  done
 
-  PID=$(sf_pid)
-  [ -n "$PID" ] || { out "refused: surfaceflinger is not running"; return 1; }
-
-  BIAS=$(sf_load_bias "$PID")
-  [ -n "$BIAS" ] || { out "refused: could not compute load bias from /proc/$PID/maps"; return 1; }
-  ADDR=$(bb_math "$BIAS + $PATCH_FILE_OFFSET")
-  [ -n "$ADDR" ] || { out "refused: address computation failed"; return 1; }
-
-  mkdir -p "$STATE_DIR"
-  CUR=$STATE_DIR/sf_cur.bin
-  dd if=/proc/$PID/mem bs=1 skip=$ADDR count=$PATCH_LEN of="$CUR" 2>/dev/null
-  [ -s "$CUR" ] || { out "refused: could not read live bytes at $ADDR (pid $PID) - permission or address wrong"; return 1; }
-
-  if cmp -s "$CUR" "$ORIG_REF"; then
-    SRC=$PATCHED_REF; NEWSTATE=disabled; DIRECTION="apply (block switching to HAND)"
-  elif cmp -s "$CUR" "$PATCHED_REF"; then
-    SRC=$ORIG_REF; NEWSTATE=enabled; DIRECTION="revert (restore stock)"
-  else
-    out "refused: live bytes at $ADDR are neither the pinned original nor patched pattern - not touching anything"
-    return 1
+  if [ "$all_patched" = 1 ]; then want=stock; NEWSTATE=enabled
+  else want=patched; NEWSTATE=disabled
   fi
-  out "pid=$PID addr=$ADDR direction=$DIRECTION"
+  out "direction: set every target to $want"
 
-  dd if="$SRC" of=/proc/$PID/mem bs=1 seek=$ADDR conv=notrunc 2>/dev/null
-
-  AFTER=$STATE_DIR/sf_after.bin
-  dd if=/proc/$PID/mem bs=1 skip=$ADDR count=$PATCH_LEN of="$AFTER" 2>/dev/null
-  if ! cmp -s "$AFTER" "$SRC"; then
-    out "WARNING: write did not verify (expected $(od -An -tx1 "$SRC" | tr -d ' \n'), got $(od -An -tx1 "$AFTER" | tr -d ' \n' 2>/dev/null))"
-    return 1
-  fi
-
-  NEWPID=$(sf_pid)
-  if [ "$NEWPID" != "$PID" ]; then
-    out "WARNING: surfaceflinger pid changed during the write ($PID -> $NEWPID) - it may have crashed and respawned, which reverts to stock"
-    return 1
-  fi
-
-  out "verified: surfaceflinger pid $PID still alive, bytes now match the $NEWSTATE pattern"
-  return 0
+  rc=0
+  for t in $TARGETS; do
+    t_state "$t" || { out "[$t] state changed before write: $T_WHY"; rc=1; continue; }
+    [ "$T_STATE" = "$want" ] && { out "[$t] already $want"; continue; }
+    t_write "$t" "$want" || rc=1
+  done
+  return $rc
 }

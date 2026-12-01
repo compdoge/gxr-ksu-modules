@@ -1,6 +1,6 @@
 {
-  "version": "v1.0.0",
-  "versionCode": 3,
-  "zipUrl": "https://github.com/compdoge/gxr-ksu-modules/releases/download/gxr-handtracking-toggle-v1.0.0/gxr-handtracking-toggle-v1.0.0.zip",
-  "sha256": "aea73cc7d7203b2e5027bf9ff6b8c8ba765cee228b9c2d1bcd20eebeb22a8519"
+  "version": "v1.1.0",
+  "versionCode": 4,
+  "zipUrl": "https://github.com/compdoge/gxr-ksu-modules/releases/download/gxr-handtracking-toggle-v1.1.0/gxr-handtracking-toggle-v1.1.0.zip",
+  "sha256": "2da39809f84bb4575bae113a5ef81c477b10c5e1aa8976caac0f004fd6973cf0"
 }

@@ -30,6 +30,9 @@ restore_now() {
   echo "$ON" > "$RIGHT" 2>/dev/null
   echo 1 > "$ESD_L" 2>/dev/null
   echo 1 > "$ESD_R" 2>/dev/null
+  # Give the take-off sleep back to the system whenever no watcher is running
+  # (the watcher switches it off again at start if the take-off option says so).
+  settings delete system doff_screen_timeout_ms >/dev/null 2>&1
 }
 
 # ---- supervisor mode: "supervise.sh --loop <cmd...>" ----

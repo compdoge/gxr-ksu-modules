@@ -1,16 +1,19 @@
-# `gxr-display-off` - Galaxy XR display-off on eye loss (KernelSU module)
+# `gxr-display-off` - Galaxy XR display-off (KernelSU module)
+
+**Status: v1.0.0, confirmed working, live, on the owner's headset
+(I610UEU2AZF3),** including the take-off section.
 
 Turns the Galaxy XR's own "eyes are gone" moment into a **visible** action. When
 the wearer's eyes have been absent for the configured delay, the module either
 blanks both micro-OLED panels with a DCS display-off (burn-in-safe, system stays
 awake and eyes wake it again) or triggers the system sleep (stock-like). While
 the module is enabled it suppresses the stock SystemUI eye-sleep so the delay is
-yours to set.
+yours to set. Taking the headset off has its own matching setting (see below).
 
 This directory is the module **source**. It lives in the
 [`compdoge/gxr-ksu-modules`](https://github.com/compdoge/gxr-ksu-modules) repo
-(not a separate repository). Releases are published from this repo; the catalogue
-entry is added once a release exists (see Packaging below).
+(not a separate repository). Releases are published from this repo and listed in
+its module source catalogue (see Packaging below).
 
 Proven mechanism: `02-Headset-Research/gxr-eyesmonitor-sleep-20261016/RESULTS.md`
 (a true per-eye panel blank via debugfs DSI `tx_cmd`, DCS `0x28`/`0x29`).
@@ -21,10 +24,12 @@ Eye-signal research: `.../research/7-eye-signal.md`.
 1. Build the zip (`tools/make_module_zip.py`; see Packaging) and install it from
    the KernelSU Manager.
 2. The module installs **disabled**. Enabling it is a separate, deliberate step.
-3. **Reboot** to activate (KernelSU loads `service.sh` at boot).
+3. **Soft reboot from the KernelSU Manager** to activate (it runs the module
+   stages, including `service.sh`; root stays, no PIN needed).
 4. Configure the mode and delay from the Manager: tap **WebUI** on this module.
 
-After a reboot you must enter your PIN on the headset before ADB works again.
+Only after a **full** reboot must you enter your PIN on the headset before ADB
+works again; a KernelSU soft reboot needs no PIN.
 
 ## Modes
 
@@ -46,13 +51,110 @@ choice: the module suppresses the stock eye-sleep and does nothing else, so the
 headset will not auto-sleep or auto-blank on eye loss (only a manual sleep
 applies).
 
+## When you take the headset off (doff)
+
+A second section that mirrors the eye-loss modes, driven by the proximity
+(off-body) sensor instead of the eyes. Same two toggles, at most one on, both
+off allowed:
+
+| `doff` | Taking the headset off | Putting it back on |
+|---|---|---|
+| `sleep` (default) | Stock: the system sleeps ~100 ms later | Stock wake (`XR_DON`) |
+| `displayoff` | Stock sleep held off; both panels blank (DCS `0x28`) ~1 s later, system awake | Panels restored (`0x29`) |
+| `off` | Stock sleep held off; nothing else | - |
+
+Changing it is **live** (Apply restarts the watcher). No reboot per change.
+
+### Off-headset sleep timer (`offsleep`)
+
+A text box in the take-off section: **sleep after being off your head for N
+minutes** (0-1440, **0 = never**, default 0). Used with take-off `displayoff`
+and `off` (take-off `sleep` already sleeps on take-off). It is different from
+the eye-loss `delay` (seconds without eyes while worn).
+
+Why it exists (OBS in AZF3 `services.jar`, see
+`02-Headset-Research/gxr-doff-livepatch-20261130/SCREEN-TIMEOUT-AND-STEAMLINK.md`):
+on this XR firmware `PowerManagerService.updateUserActivitySummaryLocked`
+(pc 0x0045) checks `mHasXrFeature` and always reports "screen bright", so the
+Android screen-off timeout (`screen_off_timeout`, 30 min here) and
+`sleep_timeout` **never** sleep the headset, worn or not, whatever apps do.
+The only remaining timeout is the attentive timeout, which is disabled here
+(`attentive_timeout` unset, `-1`). So with take-off `displayoff`/`off` an awake,
+untouched headset off your head stays awake until the battery runs out unless
+`offsleep` is set. When it fires the watcher sends `KEYCODE_SLEEP`; putting the
+headset on wakes it through the stock `XR_DON` wake.
+
+Also why a worn, untouched headset never sleeps while you watch something: no
+screen timeout runs on XR at all; it has nothing to do with Steam Link keeping
+the screen on (its VR activity does not set `FLAG_KEEP_SCREEN_ON`).
+
+### Priority rule (how the two sections combine)
+
+Taking the headset off always also means "no eyes", so the take-off setting
+must be **at least as strong** as the eye-loss setting
+(`sleep` > `displayoff` > `off`):
+
+| Eye loss | Allowed take-off |
+|---|---|
+| `sleep` | `sleep` only |
+| `displayoff` | `sleep` or `displayoff` |
+| `off` | `sleep`, `displayoff` or `off` |
+
+- Choosing a stronger eye-loss option raises take-off to match (WebUI), and
+  `webui.sh set` refuses a weaker explicit take-off. `watch.sh` also clamps if
+  the files were edited by hand.
+- Each section then acts at its own timing: take-off after ~1 s, eye loss after
+  `delay`. The panels are blanked while either wants it and restored only when
+  neither does.
+- **Eye loss `off` + take-off `off`** means the headset never sleeps and never
+  blanks on its own. The WebUI shows a warning text (burn-in, battery, heat)
+  whenever that pair is selected, and a blocking dialog with an "I understand"
+  checkbox when it is applied. `webui.sh set off <delay> <esd> off` is refused
+  unless the literal token `confirm-never` follows it.
+- **`anypair`** (WebUI Developer options, option file `anypair`,
+  `webui.sh opt anypair=1`): turns the rule off so any pair can be saved; each section then just does its
+  own action at its own timing (e.g. eye `sleep` + take-off `displayoff` = black
+  after 1 s, sleep after `delay`). Turning it off clamps take-off up again. The
+  both-off warnings still apply.
+
+### How the stock take-off sleep is held off (live, no reboot)
+
+Research: `02-Headset-Research/gxr-doff-livepatch-20261130/REPORT.md`
+(bytecode reading of AZF3 `services.jar`; the module was later confirmed
+working live).
+
+- `PowerManagerService` registers a settings observer on
+  `Settings.System doff_screen_timeout_ms`. On change it runs
+  `updateSettingsLocked()`, which copies the value (default: the stock 100 ms
+  config) into `mXrDoffTimeoutMs`. A value `<= 0` cancels a pending take-off
+  sleep, and every path that would sleep on take-off checks `> 0` first.
+- `displayoff` / `off`: the watcher runs
+  `settings put system doff_screen_timeout_ms 0` at start. `sleep`: it runs
+  `settings delete system doff_screen_timeout_ms` (stock). Switching is live.
+- The off-body sensor stays armed, so `mXrDonDetected` keeps tracking and the
+  stock put-on wake (`XR_DON`) still fires.
+- The take-off signal for the panel blank: `XrServiceHelperService` logs `Off
+  Body Detected.` / `On Body Detected.` (system buffer); `watch.sh` also treats
+  its repeating `PowerManager still interactive.` while off body as off.
+- The setting **persists across reboots**. It is deleted (stock sleep back)
+  whenever the watcher stops (its trap), after every watcher exit
+  (`supervise.sh`), on **Pause**, and on uninstall. Disabling the module runs no
+  script: **Pause first** (or run the delete command) before disabling it,
+  otherwise the take-off sleep stays held off after the next boot.
+
+Rejected approaches (see the report): the `moohan.disable_prox_wakeup` boot
+property (read once at `systemReady`, needs a soft reboot per change, and leaves
+`mXrDonDetected` at `-1`, which disables every app's keep-screen-on for the
+whole boot), and live-patching `system_server` memory (moving GC, AOT code, no
+lock -- not practical).
+
 ## Suppressing the stock eye-sleep
 
 While enabled, `watch.sh` sets `debug.ix.sysui.eyes_monitor.enabled=false` once
 at start. This stops the stock SystemUI 60 s warning and 90 s
 `goToSleep(xr_doff)`, so the module's own delay is the only thing that acts. The
-module never restores the property; a reboot returns it to its default (`true`),
-which is also the rollback.
+watcher sets it back to `true` (the default) whenever it stops, on **Pause**, and
+on uninstall; a reboot also returns it to the default.
 
 ## Option files
 
@@ -65,31 +167,68 @@ updates.
 | `mode` | `sleep` / `displayoff` / `off` | `displayoff` | What to do after the delay with no eyes. |
 | `delay` | integer seconds, 15-600 | `90` | Shared inactivity delay before acting (matches the stock sleep timing). |
 | `esd` | `0` / `1` | `0` | `1` disables the ESD IRQ (`esd_check` -> 0) while blanked, so it cannot silently unblank during a long hold. |
+| `doff` | `sleep` / `displayoff` / `off` | `sleep` | What happens when the headset is taken off (see above). Live. |
+| `offsleep` | integer minutes, 0-1440 | `0` | Off-headset sleep timer: sleep after this long off head (0 = never). |
+| `doffdelay` | integer seconds, 0-60 | `1` | Developer option: seconds off head before take-off "Blank screens" blanks. |
+| `anypair` | `1` / absent | absent | Developer option: skip the priority rule. |
 | `paused` | marker (empty file) | absent | Written by WebUI **Pause**; cleared by **Resume** or **Apply**. A reboot starts the watcher regardless. |
 
-By hand (root):
+Over ADB / a root shell (the WebUI uses exactly these commands, so the page
+shows the new values on its next refresh):
 
 ```sh
-echo displayoff > /data/adb/modules/gxr-display-off/mode
-echo 90         > /data/adb/modules/gxr-display-off/delay
-echo 0          > /data/adb/modules/gxr-display-off/esd
-sh /data/adb/modules/gxr-display-off/supervise.sh   # apply
+M=/data/adb/modules/gxr-display-off
+# eye loss + take-off (validated, priority rule enforced, restarts the watcher)
+su -c "sh $M/webui.sh set displayoff 90 0 displayoff offsleep=0"
+#        set <eye sleep|displayoff|off> <delay 15-600> <esd 0|1> [<take-off sleep|displayoff|off>] [confirm-never] [offsleep=<min 0-1440>]
+# just the off-headset sleep timer (minutes, 0 = never)
+su -c "sh $M/webui.sh opt offsleep=60"
+# developer options (any subset, validated first, one watcher restart)
+su -c "sh $M/webui.sh opt doffdelay=1 anypair=0 esd=0"
+# read everything back
+su -c "sh $M/webui.sh status"
 ```
+
+Writing the files by hand also works (then `sh $M/supervise.sh` to apply), but
+skips the validation and the priority rule.
 
 ## WebUI
 
 One page (`webroot/index.html`), matched to the `gxr-alvr` FT module's style and
 bridge. It talks to `webui.sh` through `ksu.exec(...)` and reads `key=value`
-output.
+output. Everything on it is a real control usable inside the headset; reference
+material (signals, byte strings, commands, recovery) lives in this README.
 
-- **Status**: mode pill, live eye state (eyes / no eyes / unknown), panels (On /
-  Blanked), watcher pid, delay, ESD guard, log tail.
-- **Behaviour**: mutually exclusive `Auto sleep` and `Display off` toggles (both
-  may be off), one shared `Delay` (15-600, default 90), **Apply**.
-- **Actions**: **Pause** (stop the watcher and restore the displays),
-  **Resume**, **Restore displays now**, **Export logs** (to `/sdcard/Download`).
-- **Advanced** (collapsed): the eye-signal source, the exact blank/restore byte
-  strings, the ESD-guard toggle, the config file location, and recovery steps.
+- **Status**: mode pill, eye state and countdown, panels (On / Blanked), watcher
+  pid, eye delay, ESD guard, headset worn / taken off, take-off state.
+  **Pause** / **Resume** / **Restore displays now** / **Export logs**.
+- **Eyes not detected**: `Sleep headset` / `Blank screens, keep headset on` toggles
+  (at most one) and the eye-loss `Delay` (15-600 s, default 90). **Apply**.
+- **Headset taken off**: the same two toggles for the proximity
+  sensor, the **Sleep headset after (minutes off your head)** text box (shown only under "Blank screens")
+  (0 = never), the priority-rule notice, and the OLED burn-in warning + dialog
+  for the both-off case. **Apply** (one Apply saves both sections).
+- **Log tail**.
+- **Developer options** (collapsed, like the FT module's): `doffdelay`,
+  `anypair`, `esd`, **Save & restart watcher**, **Reset to defaults**.
+- **Unsaved changes**: editing any control clears every "Saved." message and
+  shows an `unsaved changes` pill on that card until it is saved. A refresh or
+  a save in another card never overwrites a card that has unsaved edits.
+
+### Reference (moved off the page)
+
+- Eye signal: `logcat -s EyesMonitor:D CpmInput:I`. Authoritative lines
+  `EyesMonitor: eyeDetected : No eye detected` / `... Eyes detected!`; supplement
+  `CpmInput: XREyeDevice - eyeState changed LEFT: n, RIGHT: n` (present when
+  either side is 1).
+- Take-off signal: `logcat -b system -s XrServiceHelperService:D`
+  (`Off Body Detected.` / `On Body Detected.`).
+- Blank / restore (DCS over debugfs): blank `0x39 0x01 0x00 0x00 0x00 0x00 0x01
+  0x28`, restore `... 0x29`; left `/sys/kernel/debug/dri/0/DSI-1/tx_cmd`, right
+  `/sys/kernel/debug/dri/1/DSI-2/tx_cmd`. Transfers work only while
+  `dpms=On`; success is confirmed by reading back `last_cmd_tx_sts:0x1`.
+- ESD guard: writes 0 to `/sys/devices/virtual/lcd/panel{,1}/esd_check` before
+  blanking and 1 after restoring.
 
 ## Action button
 
@@ -106,13 +245,13 @@ the WebUI is where settings change.
 | `service.sh` | boot: mount debugfs if needed, then start the watcher via `supervise.sh` |
 | `supervise.sh` | run `watch.sh` under a respawn supervisor; growing retry delay; fail-safe restore on every exit and before giving up |
 | `watch.sh` | the eye-driven daemon (signal -> delay -> act -> restore) |
-| `webui.sh` | root helper for the WebUI (`status` / `set` / `pause` / `resume` / `restore` / `exportlog`) |
+| `webui.sh` | root helper for the WebUI (`status` / `set` / `opt` / `pause` / `resume` / `restore` / `exportlog`) |
 | `action.sh` | Manager Action button = status/recovery report (never toggles) |
 | `customize.sh` | installer permissions, option-file preservation, ui_print |
 | `uninstall.sh` | stop the watcher, restore both panels, re-enable `esd_check` |
 | `sepolicy.rule` | allow the KernelSU root domain to use debugfs/sysfs (Enforcing) |
 | `webroot/index.html` | the Manager WebUI page |
-| `mode`, `delay`, `esd`, `paused` | runtime config (not shipped - see Option files) |
+| `mode`, `delay`, `esd`, `doff`, `anypair`, `paused` | runtime config (not shipped - see Option files) |
 
 ## Logs
 
@@ -134,7 +273,8 @@ sh /data/adb/modules/gxr-display-off/webui.sh restore
 # stop the watcher and restore the displays
 sh /data/adb/modules/gxr-display-off/webui.sh pause
 
-# full rollback: disable the module in the Manager, then reboot
+# full rollback: Pause (clears the take-off setting), then disable the module
+# in the Manager and soft reboot from the Manager
 ```
 
 The watcher restores on any exit or signal (its `trap`), and the supervisor
@@ -142,19 +282,11 @@ restores after every watcher exit, so the panels are never left blanked. A
 reboot re-initializes the panels. A reboot is a device action: ask before doing
 it, and remember the PIN.
 
-## Live-verify caveats
+## Known limits
 
-These are **not yet confirmed on a live, enabled install** and are marked
-`[LIVE]` in the research notes:
-
-- **Sleep mode** acts with `input keyevent 223` (KEYCODE_SLEEP). Whether that
-  reproduces the stock `xr_doff` sleep cleanly, and how eyes/DON wake it again,
-  must be validated live. (Default mode is `displayoff`, the verified path.)
-- The eye signal (both `EyesMonitor` and `CpmInput` lines) is expected to keep
-  emitting while the panels are blanked (the pipeline keeps running), but this
-  has not been captured for the full 90 s+ hold.
-- A long hold (> 90 s) with both panels blanked: confirm the framework never
-  sleeps the device (the blank leaves the system awake by design).
+- Tested on I610UEU2AZF3 only. The panel paths and the take-off setting were
+  worked out on that build; check them again after a firmware change.
+- Whether any other app also writes `doff_screen_timeout_ms` is unknown.
 - The logcat signal only emits on **state change**, so a watcher started while
   the eyes are already absent waits for the next change (it assumes "present"
   until then, which never blanks unexpectedly).
@@ -165,7 +297,7 @@ These are **not yet confirmed on a live, enabled install** and are marked
 **forward-slash** entry names and `module.prop` at the zip root:
 
 ```sh
-python tools/make_module_zip.py gxr-display-off dist/gxr-display-off-v0.2.0.zip
+python tools/make_module_zip.py gxr-display-off dist/gxr-display-off-v1.0.0.zip
 ```
 
 Windows zip tools (Compress-Archive, `ZipFile.CreateFromDirectory`) write
@@ -173,11 +305,10 @@ backslashes, which turns `webroot/index.html` into a literal filename with a
 backslash at the root; KernelSU then reports `web=false` and the WebUI never
 appears. This script exists to avoid exactly that.
 
-**Catalogue:** `modules.json` is left unchanged until a **published, stable
-GitHub release** exists with a zip asset named
-`gxr-display-off-v<version>.zip`; `tools/sync.py` then generates
-`modules/gxr-display-off/update.json`. Until then, build and install the module
-by hand from this directory.
+**Catalogue:** the module is listed in `modules.json`. After a **published,
+stable GitHub release** with a zip asset named
+`gxr-display-off-v<version>.zip`, `tools/sync.py` updates
+`modules/gxr-display-off/update.json`, so the module source offers the update.
 
 ## Safety
 

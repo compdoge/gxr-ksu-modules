@@ -9,14 +9,14 @@
     },
     {
       "id": "gxr-display-off",
-      "name": "Galaxy XR display-off on eye loss",
-      "description": "Blanks both panels (or sleeps) after the eyes are gone for the set delay and restores them on eyes; WebUI to pick the mode and delay.",
+      "name": "Galaxy XR display-off",
+      "description": "Sleep or blank both panels when your eyes are gone and when you take the headset off, with an optional off-head sleep timer. WebUI included.",
       "updateJson": "https://raw.githubusercontent.com/compdoge/gxr-ksu-modules/main/modules/gxr-display-off/update.json"
     },
     {
       "id": "gxr-handtracking-toggle",
       "name": "Galaxy XR hand tracking toggle",
-      "description": "Action button toggles whether the headset can switch its active input mode to hand tracking, by live-patching surfaceflinger's own process memory. Confirmed live: fixes controllers losing tracking on grip release.",
+      "description": "Action button toggles whether the headset can switch its active input mode to hand tracking, by live-patching surfaceflinger's own process memory. Confirmed live: fixes controllers losing tracking on grip release, in OpenXR apps and in the home area.",
       "updateJson": "https://raw.githubusercontent.com/compdoge/gxr-ksu-modules/main/modules/gxr-handtracking-toggle/update.json"
     },
     {

@@ -59,9 +59,8 @@ just that target back to stock), one press re-applies it instead of toggling
 surfaceflinger off. The system UI restarts more often than surfaceflinger, so
 if controllers start fading in home again, press Action once.
 
-Status of the v1.1.0 system UI patch: **not yet tested live** (offline
-analysis plus a read-only live check that the address and original bytes
-match).
+Status of the v1.1.0 system UI patch: **confirmed working, live, on the
+owner's headset (I610UEU2AZF3)**.
 
 ## How it works (replaces the v0.1 mechanism)
 

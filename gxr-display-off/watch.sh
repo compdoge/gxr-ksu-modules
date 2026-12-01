@@ -1,23 +1,65 @@
 #!/system/bin/sh
 # gxr-display-off - the root daemon.
 #
-# While the module is enabled this daemon OWNS the "eyes gone" behaviour:
-#   - it suppresses the stock SystemUI eye-sleep ONCE
-#     (setprop debug.ix.sysui.eyes_monitor.enabled false) and never restores it
-#     (a reboot restores the property default),
-#   - it follows the eye signal on logcat, and after `delay` seconds without
-#     eyes it acts ONCE according to `mode`, then restores when eyes return.
+# While the module is enabled this daemon OWNS two behaviours:
 #
-# Eye signal (see 02-Headset-Research/gxr-eyesmonitor-sleep-20261016/
-# research/7-eye-signal.md):
-#   logcat -s EyesMonitor:D CpmInput:I
-#     EyesMonitor: eyeDetected : No eye detected   -> absent  (authoritative)
-#     EyesMonitor: eyeDetected : Eyes detected!    -> present (authoritative)
-#     CpmInput: XREyeDevice - eyeState changed LEFT: n, RIGHT: n
-#        present when either side == 1; absent when neither == 1 (supplement, so
-#        the daemon still works if the EyesMonitor lines stop).
-# The delay itself is the debounce: blinks (a brief 1 -> 2 -> 1 flip) never come
-# close to the >= 15 s minimum inactivity window.
+#   1. Eye loss (`mode`, `delay`): it suppresses the stock SystemUI eye-sleep
+#      while it runs (setprop debug.ix.sysui.eyes_monitor.enabled false; set back
+#      to true when it stops or is paused) and, after `delay` seconds without eyes, sleeps
+#      (`sleep`), blanks both panels (`displayoff`) or does nothing (`off`).
+#
+#   2. Take-off / proximity (`doff`):
+#        `sleep` (default) = stock: the system sleeps ~100 ms after take-off and
+#                  wakes on put-on. The module leaves it alone (setting deleted).
+#        `displayoff` / `off`: the stock take-off sleep is switched off LIVE with
+#                  `settings put system doff_screen_timeout_ms 0`; this daemon
+#                  then blanks both panels DOFF_DELAY s after take-off
+#                  (`displayoff`) or does nothing (`off`), and restores the
+#                  panels on put-on. The stock put-on wake (XR_DON) is kept.
+#      PowerManagerService observes that setting and re-reads it at once
+#      (updateSettingsLocked -> mXrDoffTimeoutMs; <= 0 cancels the doff sleep),
+#      and keeps the off-body sensor armed, so mXrDonDetected keeps tracking and
+#      the stock put-on wake still fires (see
+#      02-Headset-Research/gxr-doff-livepatch-20261130/REPORT.md). No reboot.
+#
+#   3. Off-headset sleep timer (`offsleep`, minutes, 0 = never, default 0):
+#      on this XR build PowerManagerService never runs the screen-off timeout
+#      (updateUserActivitySummaryLocked forces "bright" when mHasXrFeature), so
+#      an awake headset that is off your head would otherwise stay awake until
+#      the battery runs out. When set, this daemon sleeps it after that many
+#      minutes off head (Display off / off take-off modes; Auto sleep already
+#      sleeps on take-off). See SCREEN-TIMEOUT-AND-STEAMLINK.md in the same
+#      research folder.
+#      The setting persists across reboots, so it is DELETED whenever this
+#      daemon stops (and by supervise.sh, webui.sh pause and uninstall.sh).
+#
+# Priority rule -- take-off is always AT LEAST AS STRONG as eye loss
+# (strength: sleep > displayoff > off). Taking the headset off always also
+# means "no eyes", so a weaker take-off action would only be overridden by the
+# eye action later anyway. Allowed pairs (eye -> take-off):
+#   eye sleep      -> take-off sleep only
+#   eye displayoff -> take-off sleep or displayoff
+#   eye off        -> take-off sleep, displayoff or off
+# Take-off `off` therefore implies eye `off`: nothing ever sleeps or blanks,
+# and the WebUI warns twice (text + dialog) before saving it. The WebUI and
+# webui.sh enforce the rule; this daemon also clamps take-off up to the eye
+# setting if a file was edited by hand. The Advanced unlock (`anypair` = 1)
+# turns the rule off: any pair is allowed and each section acts on its own.
+# The panels are blanked while EITHER reason wants it and restored only when
+# neither does.
+#
+# Eye signal (02-Headset-Research/gxr-eyesmonitor-sleep-20261016/research/
+# 7-eye-signal.md):
+#   EyesMonitor: eyeDetected : No eye detected   -> absent  (authoritative)
+#   EyesMonitor: eyeDetected : Eyes detected!    -> present (authoritative)
+#   CpmInput: XREyeDevice - eyeState changed LEFT: n, RIGHT: n
+#      present when either side == 1 (supplement).
+# Take-off signal (system buffer; XrServiceHelperService has its own
+# off-body listener, independent of the power service):
+#   XrServiceHelperService: Off Body Detected.             -> off body
+#   XrServiceHelperService: PowerManager still interactive. -> off body (repeats
+#      about once a second while off body and awake)
+#   XrServiceHelperService: On Body Detected.              -> on body
 #
 # FAIL-SAFE: any exit or signal restores both panels (DCS 0x29) and re-enables
 # esd_check. The displays must NEVER be left blanked.
@@ -28,6 +70,7 @@ MODDIR=${0%/*}
 
 LOG=/data/local/tmp/gxr-display-off.log
 STATE=/data/local/tmp/gxr-display-off.state
+BODY=/data/local/tmp/gxr-display-off.body
 PANEL=/data/local/tmp/gxr-display-off.panel
 PIDF=/data/local/tmp/gxr-display-off.pid
 FIFO=/data/local/tmp/gxr-display-off.pipe
@@ -51,11 +94,42 @@ readval() { [ -f "$MODDIR/$1" ] && cat "$MODDIR/$1" 2>/dev/null; }
 MODE=$(readval mode); case "$MODE" in sleep|displayoff|off) ;; *) MODE=displayoff ;; esac
 DELAY=$(readval delay); case "$DELAY" in ''|*[!0-9]*) DELAY=90 ;; esac
 ESD=$(readval esd); [ "$ESD" = "1" ] || ESD=0
+DOFF=$(readval doff)
+case "$DOFF" in
+  sleep|displayoff|off) ;;
+  never) DOFF=off ;;        # v0.3.0 dev value
+  *) DOFF=sleep ;;          # default, and v0.3.0 "stock"
+esac
+DOFF_DELAY=$(readval doffdelay); case "$DOFF_DELAY" in ''|*[!0-9]*) DOFF_DELAY=1 ;; esac  # s off body before Display off blanks
+OFFSLEEP=$(readval offsleep); case "$OFFSLEEP" in ''|*[!0-9]*) OFFSLEEP=0 ;; esac  # min off head before sleeping; 0 = never
 
-BLANKED=0    # 1 while both panels are blanked by us
-ESD_OFF=0    # 1 while we have forced esd_check to 0
-ACTED=0      # 1 once we acted for the current absence
+# Priority rule: take-off is at least as strong as eye loss (clamp up), unless
+# the Advanced "allow any combination" unlock (`anypair` = 1) is on; then each
+# section simply does its own action at its own timing.
+ANYPAIR=$(readval anypair); [ "$ANYPAIR" = "1" ] || ANYPAIR=0
+strength() { case "$1" in sleep) echo 2 ;; displayoff) echo 1 ;; *) echo 0 ;; esac; }
+DOFF_EFF=$DOFF
+if [ "$ANYPAIR" = "0" ] && [ "$(strength "$DOFF")" -lt "$(strength "$MODE")" ]; then
+  DOFF_EFF=$MODE
+fi
+
+DOFF_KEY=doff_screen_timeout_ms
+
+# doff_stock: give the take-off sleep back to the system (stock 100 ms config).
+doff_stock() { settings delete system "$DOFF_KEY" >/dev/null 2>&1; }
+# doff_hold: switch the stock take-off sleep off (live).
+doff_hold() { settings put system "$DOFF_KEY" 0 >/dev/null 2>&1; }
+
+LOGCAT_CMD="logcat -b main,system -s EyesMonitor:D CpmInput:I XrServiceHelperService:D"
+
+BLANKED=0      # 1 while both panels are blanked by us
+ESD_OFF=0      # 1 while we have forced esd_check to 0
+ACTED=0        # 1 once the eye sleep/off action ran for the current absence
+DOFF_ACTED=0   # 1 once the take-off sleep/off action ran for the current take-off
+OFF_SLEPT=0    # 1 once the off-headset timer slept the headset for this take-off
+BLANK_FAIL_LOGGED=0
 LAST_PRESENT=""
+LAST_BODY=""
 READER_PID=""
 LOGPID=""
 
@@ -77,7 +151,7 @@ set_panel_state() { printf '%s\n' "$1" > "$PANEL" 2>/dev/null; }
 blank_panels() {
   # Transfers are accepted only while the display is On (dpms=On).
   if ! dpms_on; then
-    log "blank refused: display not On (dpms L=$(cat "$DPMS_L" 2>/dev/null) R=$(cat "$DPMS_R" 2>/dev/null))"
+    [ "$BLANK_FAIL_LOGGED" = "0" ] && log "blank refused: display not On (dpms L=$(cat "$DPMS_L" 2>/dev/null) R=$(cat "$DPMS_R" 2>/dev/null))"
     return 1
   fi
   # ESD guard: disable the ESD IRQ on both panels BEFORE blanking (esd=1 only).
@@ -89,7 +163,7 @@ blank_panels() {
   fi
   ls=$(tx "$LEFT" "$OFF")
   rs=$(tx "$RIGHT" "$OFF")
-  log "blank 0x28: last_cmd_tx_sts LEFT=$ls RIGHT=$rs"
+  [ "$BLANK_FAIL_LOGGED" = "0" ] && log "blank 0x28: last_cmd_tx_sts LEFT=$ls RIGHT=$rs"
   # Success is confirmed ONLY by last_cmd_tx_sts:0x1. On 0x0 the transfer was
   # refused; do not claim success, and retry on the next evaluation.
   if [ "$ls" = "0x1" ] && [ "$rs" = "0x1" ]; then
@@ -134,40 +208,44 @@ fail_safe() {
   set_panel_state 0
 }
 
-# ---- the action taken once per absence ----
-act() {
-  elapsed="$1"
-  case "$MODE" in
-    displayoff)
-      if blank_panels; then
-        ACTED=1
-        log "ACT: displayoff - both panels blanked after ${elapsed}s without eyes"
-      else
-        ACTED=0   # refused/failed: retry on the next evaluation
-        log "ACT: displayoff - blank failed after ${elapsed}s without eyes; will retry"
-      fi
-      ;;
-    sleep)
-      input keyevent 223 2>/dev/null
-      ACTED=1
-      log "ACT: sleep - sent input keyevent 223 (KEYCODE_SLEEP) after ${elapsed}s without eyes [LIVE VALIDATION PENDING]"
-      ;;
-    *)
-      ACTED=1
-      log "ACT: off - nothing to do after ${elapsed}s without eyes"
-      ;;
-  esac
+# go_sleep <why>: KEYCODE_SLEEP. The OS powers the panels down and re-inits them
+# on wake, so a DCS blank does not survive a sleep: forget it (and put the ESD
+# guard back) instead of flashing the panels on just before sleeping.
+go_sleep() {
+  if [ "$ESD_OFF" = "1" ]; then
+    echo 1 > "$ESD_L" 2>/dev/null
+    echo 1 > "$ESD_R" 2>/dev/null
+    ESD_OFF=0
+  fi
+  BLANKED=0
+  set_panel_state 0
+  input keyevent 223 2>/dev/null
+  log "ACT: sleep - sent input keyevent 223 (KEYCODE_SLEEP) ($1) [LIVE VALIDATION PENDING]"
 }
 
-# ---- logcat reader (a background process; writes the present/since state) ----
+
+# ---- logcat reader (a background process; writes the state files) ----
 set_state() {
   now=$(date +%s)
   printf '%s %s\n' "$1" "$now" > "$STATE.tmp" 2>/dev/null && mv -f "$STATE.tmp" "$STATE" 2>/dev/null
 }
 
+# set_body <1|0>: on/off body. Only a CHANGE rewrites the file, so the repeated
+# "PowerManager still interactive." lines do not reset the off-body timer.
+set_body() {
+  cur=""
+  [ -f "$BODY" ] && read cur _ < "$BODY" 2>/dev/null
+  [ "$cur" = "$1" ] && return 0
+  now=$(date +%s)
+  printf '%s %s\n' "$1" "$now" > "$BODY.tmp" 2>/dev/null && mv -f "$BODY.tmp" "$BODY" 2>/dev/null
+}
+
 reader() {
   while IFS= read -r line; do
     case "$line" in
+      *"XrServiceHelperService"*"Off Body Detected"*) set_body 0 ;;
+      *"XrServiceHelperService"*"PowerManager still interactive"*) set_body 0 ;;
+      *"XrServiceHelperService"*"On Body Detected"*)  set_body 1 ;;
       *"eyeDetected : No eye detected"*) set_state 0 ;;
       *"eyeDetected : Eyes detected!"*)  set_state 1 ;;
       *"XREyeDevice"*"eyeState changed"*)
@@ -187,44 +265,115 @@ reader() {
 cleanup() {
   [ -n "$READER_PID" ] && kill "$READER_PID" 2>/dev/null
   [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
-  [ -z "$LOGPID" ] && pkill -f "logcat -s EyesMonitor:D CpmInput:I" 2>/dev/null
+  [ -z "$LOGPID" ] && pkill -f "$LOGCAT_CMD" 2>/dev/null
   rm -f "$FIFO" "$PIDF" 2>/dev/null
   fail_safe
-  log "watch: stopped - fail-safe restore done (panels on, esd_check on)"
+  doff_stock
+  # Hand the eye-sleep back to SystemUI too (its default is true).
+  setprop debug.ix.sysui.eyes_monitor.enabled true 2>/dev/null
+  log "watch: stopped - fail-safe restore done (panels on, esd_check on, stock take-off sleep and eye-sleep back)"
 }
 trap 'log "watch: signal - fail-safe"; cleanup; exit 0' TERM INT HUP
 
 # ---- start ----
 echo "$$" > "$PIDF" 2>/dev/null
-# Suppress the stock SystemUI eye-sleep, once. The module owns this behaviour
-# while it is enabled; it is not restored here (a reboot restores the default).
+# Suppress the stock SystemUI eye-sleep while this daemon runs. cleanup(),
+# webui.sh pause and uninstall.sh put it back to true (the default).
 setprop debug.ix.sysui.eyes_monitor.enabled false 2>/dev/null
-log "watch: start pid=$$ mode=$MODE delay=$DELAY esd=$ESD"
+log "watch: start pid=$$ mode=$MODE delay=$DELAY esd=$ESD doff=$DOFF (effective $DOFF_EFF) anypair=$ANYPAIR doffdelay=$DOFF_DELAY offsleep=${OFFSLEEP}min"
 log "watch: stock eye-sleep suppressed (debug.ix.sysui.eyes_monitor.enabled=false)"
+if [ "$DOFF_EFF" = "sleep" ]; then
+  doff_stock
+  log "watch: take-off = stock sleep ($DOFF_KEY deleted; now '$(settings get system "$DOFF_KEY" 2>/dev/null)')"
+else
+  doff_hold
+  log "watch: take-off = $DOFF_EFF; stock take-off sleep off ($DOFF_KEY now '$(settings get system "$DOFF_KEY" 2>/dev/null)')"
+fi
+[ "$DOFF_EFF" != "$DOFF" ] && log "watch: priority rule - take-off '$DOFF' is weaker than eye '$MODE'; using '$DOFF_EFF'"
+if [ "$MODE" = "off" ] && [ "$DOFF_EFF" = "off" ]; then
+  log "watch: WARNING - eye loss and take-off are both off: nothing will sleep or blank the displays"
+fi
 
-# Initial state: assume present (the safe default - no action until an absent
-# event lands; note the logcat signal only emits on state CHANGE, so a watcher
-# started while eyes are already absent waits for the next change).
+# Initial state: assume eyes present and on body (the safe default - no action
+# until an absent/off-body event lands; the logcat signals only emit on state
+# CHANGE, so a watcher started while already absent waits for the next change).
 set_state 1
+rm -f "$BODY" 2>/dev/null
+set_body 1
 set_panel_state 0
 
 # Start the reader. A FIFO keeps both the logcat writer and the reader under our
 # control for a clean shutdown.
-if mkfifo "$FIFO" 2>/dev/null; then
-  reader < "$FIFO" &
-  READER_PID=$!
-  logcat -s EyesMonitor:D CpmInput:I > "$FIFO" 2>/dev/null &
-  LOGPID=$!
-else
-  log "watch: mkfifo unavailable; using a pipeline fallback"
-  logcat -s EyesMonitor:D CpmInput:I 2>/dev/null | reader &
-  READER_PID=$!
-fi
+start_reader() {
+  rm -f "$FIFO" 2>/dev/null
+  LOGPID=""
+  if mkfifo "$FIFO" 2>/dev/null; then
+    reader < "$FIFO" &
+    READER_PID=$!
+    $LOGCAT_CMD > "$FIFO" 2>/dev/null &
+    LOGPID=$!
+  else
+    log "watch: mkfifo unavailable; using a pipeline fallback"
+    $LOGCAT_CMD 2>/dev/null | reader &
+    READER_PID=$!
+  fi
+}
+start_reader
+READER_RESTARTS=0
 
 # ---- 1 Hz evaluation loop ----
 tick=0
 while :; do
   now=$(date +%s)
+
+  # If logcat / the reader died, no new eye or body event can ever arrive, so a
+  # blank could get stuck. Fall back to the safe state (eyes present, on body:
+  # panels restored on this tick) and start a new reader.
+  if ! kill -0 "$READER_PID" 2>/dev/null; then
+    READER_RESTARTS=$(( READER_RESTARTS + 1 ))
+    [ "$READER_RESTARTS" -le 5 ] && log "watch: logcat reader exited - restoring the safe state and restarting it (#$READER_RESTARTS)"
+    [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
+    [ -z "$LOGPID" ] && pkill -f "$LOGCAT_CMD" 2>/dev/null
+    set_state 1
+    rm -f "$BODY" 2>/dev/null
+    set_body 1
+    start_reader
+  fi
+
+  # ---- body (take-off) state ----
+  body=1
+  bsince=$now
+  if [ -f "$BODY" ]; then
+    read body bsince < "$BODY" 2>/dev/null
+  fi
+  case "$body" in 0|1) ;; *) body=1 ;; esac
+  case "$bsince" in ''|*[!0-9]*) bsince=$now ;; esac
+  if [ "$body" != "$LAST_BODY" ]; then
+    if [ "$body" = "1" ]; then
+      log "body: on (headset worn)"
+      if [ "$LAST_BODY" = "0" ]; then
+        DOFF_ACTED=0
+        OFF_SLEPT=0
+        # (The stock put-on wake, XR_DON, is kept in every take-off mode.)
+        # Putting it on restarts the eye countdown, so a stale "no eyes" from
+        # while it was off cannot blank the panels the moment it goes on.
+        if [ -f "$STATE" ]; then
+          read p0 _ < "$STATE" 2>/dev/null
+          [ "$p0" = "0" ] && set_state 0
+        fi
+      fi
+    else
+      log "body: off (headset taken off; take-off action '$DOFF_EFF' in ${DOFF_DELAY}s)"
+    fi
+    LAST_BODY=$body
+  fi
+  offidle=0
+  if [ "$body" = "0" ]; then
+    offidle=$(( now - bsince ))
+    [ "$offidle" -lt 0 ] && offidle=0
+  fi
+
+  # ---- eye state ----
   present=1
   since=$now
   if [ -f "$STATE" ]; then
@@ -237,28 +386,73 @@ while :; do
     if [ "$present" = "1" ]; then
       log "eye state: present"
     else
-      log "eye state: absent (will act after ${DELAY}s)"
+      log "eye state: absent (eye action '$MODE' after ${DELAY}s)"
     fi
     LAST_PRESENT=$present
   fi
 
   if [ "$present" = "1" ]; then
-    if [ "$BLANKED" = "1" ] || [ "$ESD_OFF" = "1" ]; then
-      restore_panels
-    fi
     ACTED=0
     idle=0
   else
     idle=$(( now - since ))
     [ "$idle" -lt 0 ] && idle=0
-    if [ "$ACTED" = "0" ] && [ "$idle" -ge "$DELAY" ]; then
-      act "$idle"
+  fi
+
+  # ---- one-shot actions: sleep (eye, take-off) ----
+  if [ "$present" = "0" ] && [ "$ACTED" = "0" ] && [ "$idle" -ge "$DELAY" ]; then
+    case "$MODE" in
+      sleep) ACTED=1; go_sleep "${idle}s without eyes" ;;
+      off)   ACTED=1; log "ACT: eye off - nothing to do after ${idle}s without eyes" ;;
+    esac
+  fi
+  if [ "$body" = "0" ] && [ "$DOFF_ACTED" = "0" ] && [ "$offidle" -ge "$DOFF_DELAY" ]; then
+    case "$DOFF_EFF" in
+      sleep) DOFF_ACTED=1 ;;   # stock: the system itself sleeps ~100 ms after take-off
+      off)   DOFF_ACTED=1; log "ACT: take-off off - nothing to do (headset off for ${offidle}s)" ;;
+    esac
+  fi
+  # Off-headset sleep timer: sleep after OFFSLEEP minutes off head, whatever the
+  # other settings say (0 = never). On this XR build nothing else would ever
+  # sleep an awake, untouched headset (see the header).
+  if [ "$body" = "0" ] && [ "$OFF_SLEPT" = "0" ] && [ "$OFFSLEEP" -gt 0 ] && \
+     [ "$DOFF_EFF" != "sleep" ] && [ "$offidle" -ge $(( OFFSLEEP * 60 )) ]; then
+    OFF_SLEPT=1
+    go_sleep "off-headset timer: off head for ${offidle}s (limit ${OFFSLEEP} min)"
+  fi
+
+  # ---- blank while either reason wants it; restore when neither does ----
+  want=0
+  why=""
+  if [ "$MODE" = "displayoff" ] && [ "$present" = "0" ] && [ "$idle" -ge "$DELAY" ]; then
+    want=1; why="${idle}s without eyes"
+  fi
+  if [ "$DOFF_EFF" = "displayoff" ] && [ "$body" = "0" ] && [ "$offidle" -ge "$DOFF_DELAY" ]; then
+    want=1; why="${why:+$why, }headset off for ${offidle}s"
+  fi
+
+  if [ "$want" = "1" ]; then
+    if [ "$BLANKED" = "0" ]; then
+      if blank_panels; then
+        BLANK_FAIL_LOGGED=0
+        log "ACT: displayoff - both panels blanked ($why)"
+      elif [ "$BLANK_FAIL_LOGGED" = "0" ]; then
+        # Refused/failed (e.g. the system is asleep): retry every second, but
+        # log it once per episode.
+        BLANK_FAIL_LOGGED=1
+        log "ACT: displayoff - blank failed ($why); will keep retrying"
+      fi
+    fi
+  else
+    BLANK_FAIL_LOGGED=0
+    if [ "$BLANKED" = "1" ] || [ "$ESD_OFF" = "1" ]; then
+      restore_panels
     fi
   fi
 
   tick=$(( tick + 1 ))
   if [ $(( tick % 15 )) -eq 0 ]; then
-    log "status: mode=$MODE delay=$DELAY esd=$ESD present=$present idle=${idle}s acted=$ACTED blanked=$BLANKED"
+    log "status: mode=$MODE delay=$DELAY esd=$ESD doff=$DOFF eff=$DOFF_EFF present=$present idle=${idle}s body=$body off=${offidle}s acted=$ACTED/$DOFF_ACTED blanked=$BLANKED"
   fi
   sleep 1
 done

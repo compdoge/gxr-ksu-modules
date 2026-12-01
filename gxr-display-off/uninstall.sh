@@ -23,4 +23,11 @@ echo "$ON" > "$RIGHT" 2>/dev/null
 echo 1 > "$ESD_L" 2>/dev/null
 echo 1 > "$ESD_R" 2>/dev/null
 
-rm -f /data/local/tmp/gxr-display-off.pipe /data/local/tmp/gxr-display-off.pid 2>/dev/null
+rm -f /data/local/tmp/gxr-display-off.pipe /data/local/tmp/gxr-display-off.pid \
+      /data/local/tmp/gxr-display-off.body 2>/dev/null
+
+# Hand the take-off (doff) sleep back to the system, live: the module may have
+# set Settings.System doff_screen_timeout_ms=0, which persists across reboots.
+settings delete system doff_screen_timeout_ms >/dev/null 2>&1
+# Give the eye-sleep back to SystemUI (its default is true).
+setprop debug.ix.sysui.eyes_monitor.enabled true 2>/dev/null

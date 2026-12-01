@@ -22,15 +22,18 @@
 #      the stock put-on wake still fires (see
 #      02-Headset-Research/gxr-doff-livepatch-20261130/REPORT.md). No reboot.
 #
-#   3. Off-headset sleep timer (`offsleep`, minutes, 0 = never, default 0):
-#      on this XR build PowerManagerService never runs the screen-off timeout
+#   3. Off-headset sleep timers (minutes): `offsleep` for take-off
+#      `displayoff` (screens black; 0-1440, 0 = never, default 0) and `onsleep`
+#      for take-off `off` (screens stay lit; default 5, locked to 1-30 unless
+#      the developer option `timerunlock` = 1, which allows 0 = never to 1440).
+#      Why: on this XR build PowerManagerService never runs the screen-off timeout
 #      (updateUserActivitySummaryLocked forces "bright" when mHasXrFeature), so
 #      an awake headset that is off your head would otherwise stay awake until
-#      the battery runs out. When set, this daemon sleeps it after that many
+#      the battery runs out. The timers make this daemon sleep it after that many
 #      minutes off head (Display off / off take-off modes; Auto sleep already
 #      sleeps on take-off). See SCREEN-TIMEOUT-AND-STEAMLINK.md in the same
 #      research folder.
-#      The setting persists across reboots, so it is DELETED whenever this
+#   Note: doff_screen_timeout_ms persists across reboots, so it is DELETED whenever this
 #      daemon stops (and by supervise.sh, webui.sh pause and uninstall.sh).
 #
 # Priority rule -- take-off is always AT LEAST AS STRONG as eye loss
@@ -101,7 +104,20 @@ case "$DOFF" in
   *) DOFF=sleep ;;          # default, and v0.3.0 "stock"
 esac
 DOFF_DELAY=$(readval doffdelay); case "$DOFF_DELAY" in ''|*[!0-9]*) DOFF_DELAY=1 ;; esac  # s off body before Display off blanks
-OFFSLEEP=$(readval offsleep); case "$OFFSLEEP" in ''|*[!0-9]*) OFFSLEEP=0 ;; esac  # min off head before sleeping; 0 = never
+# Off-head sleep timers (minutes).
+#   offsleep (take-off displayoff, screens black): 0-1440, 0 = never, default 0.
+#   onsleep  (take-off off, screens stay LIT): default 5, locked to 1-30 unless
+#            the developer option timerunlock=1 (then 0 = never, up to 1440).
+OFFSLEEP=$(readval offsleep); case "$OFFSLEEP" in ''|*[!0-9]*) OFFSLEEP=0 ;; esac
+[ "$OFFSLEEP" -gt 1440 ] && OFFSLEEP=1440
+TIMERUNLOCK=$(readval timerunlock); [ "$TIMERUNLOCK" = "1" ] || TIMERUNLOCK=0
+ONSLEEP=$(readval onsleep); case "$ONSLEEP" in ''|*[!0-9]*) ONSLEEP=5 ;; esac
+if [ "$TIMERUNLOCK" = "1" ]; then
+  [ "$ONSLEEP" -gt 1440 ] && ONSLEEP=1440
+else
+  [ "$ONSLEEP" -lt 1 ] && ONSLEEP=5
+  [ "$ONSLEEP" -gt 30 ] && ONSLEEP=30
+fi
 
 # Priority rule: take-off is at least as strong as eye loss (clamp up), unless
 # the Advanced "allow any combination" unlock (`anypair` = 1) is on; then each
@@ -280,7 +296,7 @@ echo "$$" > "$PIDF" 2>/dev/null
 # Suppress the stock SystemUI eye-sleep while this daemon runs. cleanup(),
 # webui.sh pause and uninstall.sh put it back to true (the default).
 setprop debug.ix.sysui.eyes_monitor.enabled false 2>/dev/null
-log "watch: start pid=$$ mode=$MODE delay=$DELAY esd=$ESD doff=$DOFF (effective $DOFF_EFF) anypair=$ANYPAIR doffdelay=$DOFF_DELAY offsleep=${OFFSLEEP}min"
+log "watch: start pid=$$ mode=$MODE delay=$DELAY esd=$ESD doff=$DOFF (effective $DOFF_EFF) anypair=$ANYPAIR doffdelay=$DOFF_DELAY offsleep=${OFFSLEEP}min onsleep=${ONSLEEP}min timerunlock=$TIMERUNLOCK"
 log "watch: stock eye-sleep suppressed (debug.ix.sysui.eyes_monitor.enabled=false)"
 if [ "$DOFF_EFF" = "sleep" ]; then
   doff_stock
@@ -412,13 +428,18 @@ while :; do
       off)   DOFF_ACTED=1; log "ACT: take-off off - nothing to do (headset off for ${offidle}s)" ;;
     esac
   fi
-  # Off-headset sleep timer: sleep after OFFSLEEP minutes off head, whatever the
-  # other settings say (0 = never). On this XR build nothing else would ever
-  # sleep an awake, untouched headset (see the header).
-  if [ "$body" = "0" ] && [ "$OFF_SLEPT" = "0" ] && [ "$OFFSLEEP" -gt 0 ] && \
-     [ "$DOFF_EFF" != "sleep" ] && [ "$offidle" -ge $(( OFFSLEEP * 60 )) ]; then
+  # Off-headset sleep timers: sleep after N minutes off head, whatever the
+  # other settings say (0 = never, only when unlocked). On this XR build nothing
+  # else would ever sleep an awake, untouched headset (see the header).
+  case "$DOFF_EFF" in
+    displayoff) LIMIT=$OFFSLEEP ;;   # screens black
+    off)        LIMIT=$ONSLEEP ;;    # screens stay on
+    *)          LIMIT=0 ;;           # sleep: stock already slept it
+  esac
+  if [ "$body" = "0" ] && [ "$OFF_SLEPT" = "0" ] && [ "$LIMIT" -gt 0 ] && \
+     [ "$offidle" -ge $(( LIMIT * 60 )) ]; then
     OFF_SLEPT=1
-    go_sleep "off-headset timer: off head for ${offidle}s (limit ${OFFSLEEP} min)"
+    go_sleep "off-headset timer: off head for ${offidle}s (limit ${LIMIT} min, take-off $DOFF_EFF)"
   fi
 
   # ---- blank while either reason wants it; restore when neither does ----

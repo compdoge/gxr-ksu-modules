@@ -18,7 +18,7 @@ set_perm $MODPATH/uninstall.sh  0 0 0755
 OLD=/data/adb/modules/gxr-display-off
 KEPT=
 if [ -n "$MODPATH" ] && [ -d "$MODPATH" ] && [ -d "$OLD" ]; then
-  for f in mode delay esd doff anypair doffdelay offsleep; do
+  for f in mode delay esd doff anypair doffdelay offsleep onsleep timerunlock; do
     if [ -f "$OLD/$f" ] && [ ! -e "$MODPATH/$f" ]; then
       cp -af "$OLD/$f" "$MODPATH/$f" 2>/dev/null && KEPT="$KEPT $f"
     fi

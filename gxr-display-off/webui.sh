@@ -42,6 +42,25 @@ read_doff() {
   esac
 }
 
+# Screens-stay-on (take-off "off") sleep timer, minutes. Default 5, locked to
+# 1-30 unless the developer option timerunlock=1 (then 0 = never .. 1440).
+read_unlock() { [ "$(readval timerunlock)" = "1" ] && echo 1 || echo 0; }
+read_onsleep() {
+  v=$(readval onsleep); case "$v" in ''|*[!0-9]*) v=5 ;; esac
+  if [ "$(read_unlock)" = "1" ]; then
+    [ "$v" -gt 1440 ] && v=1440
+  else
+    [ "$v" -lt 1 ] && v=5
+    [ "$v" -gt 30 ] && v=30
+  fi
+  echo "$v"
+}
+# onsleep_ok <value> <unlock 0|1>: valid for that lock state?
+onsleep_ok() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  if [ "$2" = "1" ]; then [ "$1" -le 1440 ]; else [ "$1" -ge 1 ] && [ "$1" -le 30 ]; fi
+}
+
 # Take-off (doff) state, printed as key=value lines:
 #   doff      = saved choice (sleep / displayoff / off)
 #   doff_ctl  = "held" when the stock take-off sleep is switched off right now
@@ -102,6 +121,8 @@ case "$1" in
     echo "doffdelay=$dd"
     os=$(readval offsleep); case "$os" in ''|*[!0-9]*) os=0 ;; esac
     echo "offsleep=$os"
+    echo "onsleep=$(read_onsleep)"
+    echo "timerunlock=$(read_unlock)"
     echo "body=$bodys"
     echo "offidle=$offidle"
     echo "paused=$([ -f "$PAUSED" ] && echo 1 || echo 0)"
@@ -120,21 +141,28 @@ case "$1" in
     # is weaker. An explicit doff "off" means nothing ever sleeps or blanks, so
     # it is refused unless the literal token confirm-never follows it (the WebUI
     # sends it only after its warning dialog). Applies live: no reboot.
-    # Optional trailing offsleep=<minutes 0-1440> sets the off-headset sleep
-    # timer in the same call (0 = never).
-    MODE="$2"; DELAY="$3"; ESDV="$4"; DOFFV=""; CONF=""; OFFS=""; HAVE_OFFS=0
+    # Optional trailing timers in the same call:
+    #   offsleep=<0-1440>  Blank screens: minutes off head before sleeping (0 = never)
+    #   onsleep=<1-30>     Screens stay on: minutes off head before sleeping
+    #                      (0-1440 only when timerunlock=1)
+    MODE="$2"; DELAY="$3"; ESDV="$4"; DOFFV=""; CONF=""
+    OFFS=""; HAVE_OFFS=0; ONS=""; HAVE_ONS=0
     if [ $# -ge 4 ]; then shift 4; else set --; fi
     for a in "$@"; do
       case "$a" in
         sleep|displayoff|off) DOFFV=$a ;;
         confirm-never) CONF=$a ;;
         offsleep=*) OFFS=${a#offsleep=}; HAVE_OFFS=1 ;;
+        onsleep=*) ONS=${a#onsleep=}; HAVE_ONS=1 ;;
         *) echo "error=unexpected argument"; exit 2 ;;
       esac
     done
     if [ "$HAVE_OFFS" = "1" ]; then
       case "$OFFS" in ''|*[!0-9]*) echo "error=invalid offsleep"; exit 2 ;; esac
       [ "$OFFS" -le 1440 ] || { echo "error=invalid offsleep"; exit 2; }
+    fi
+    if [ "$HAVE_ONS" = "1" ] && ! onsleep_ok "$ONS" "$(read_unlock)"; then
+      echo "error=invalid onsleep (1-30 min unless unlocked)"; exit 2
     fi
     case "$MODE" in sleep|displayoff|off) ;; *) echo "error=invalid mode"; exit 2 ;; esac
     case "$DELAY" in ''|*[!0-9]*) echo "error=invalid delay"; exit 2 ;; esac
@@ -162,6 +190,7 @@ case "$1" in
     printf '%s\n' "$ESDV" > "$MODDIR/esd"
     printf '%s\n' "$DOFFV" > "$MODDIR/doff"
     [ "$HAVE_OFFS" = "1" ] && printf '%s\n' "$OFFS" > "$MODDIR/offsleep"
+    [ "$HAVE_ONS" = "1" ] && printf '%s\n' "$ONS" > "$MODDIR/onsleep"
     # Applying a setting means it should run: clear a pause and (re)start.
     rm -f "$PAUSED" 2>/dev/null
     sh "$MODDIR/supervise.sh" >/dev/null 2>&1
@@ -176,19 +205,37 @@ case "$1" in
     #     esd=0|1          ESD guard while blanked (default 0)
     #     doffdelay=0-60   seconds off head before Display off blanks (default 1)
     #     anypair=0|1      allow any eye-loss / take-off pair (default 0)
-    #     offsleep=0-1440  minutes off head before the headset sleeps (0 = never, default)
+    #     offsleep=0-1440  Blank screens: minutes off head before sleeping (0 = never, default)
+    #     onsleep=1-30     Screens stay on: minutes off head before sleeping (default 5)
+    #     timerunlock=0|1  allow onsleep 0 (= never) .. 1440; turning it ON needs
+    #                      the literal token accept-burnin (the WebUI sends it
+    #                      only after its disclaimer dialog)
     # Every pair is validated before anything is written; then the watcher is
     # restarted once (unless paused). Turning anypair off clamps the saved
-    # take-off up to the eye setting again (the priority rule).
+    # take-off up to the eye setting again (the priority rule); turning
+    # timerunlock off pulls onsleep back into 1-30.
     # `anypair <0|1>` is kept as a short form of `opt anypair=<0|1>`.
     if [ "$1" = "anypair" ]; then set -- opt "anypair=$2"; fi
     shift
-    [ $# -gt 0 ] || { echo "error=usage: opt esd=0|1 doffdelay=0-60 anypair=0|1 offsleep=0-1440"; exit 2; }
+    [ $# -gt 0 ] || { echo "error=usage: opt esd=0|1 doffdelay=0-60 anypair=0|1 offsleep=0-1440 onsleep=1-30 timerunlock=0|1 [accept-burnin]"; exit 2; }
+    ACCEPT=0; NEWUNLOCK=$(read_unlock)
     for kv in "$@"; do
+      [ "$kv" = "accept-burnin" ] && { ACCEPT=1; continue; }
+      k=${kv%%=*}; v=${kv#*=}
+      [ "$k" = "timerunlock" ] && NEWUNLOCK=$v
+    done
+    for kv in "$@"; do
+      [ "$kv" = "accept-burnin" ] && continue
       k=${kv%%=*}; v=${kv#*=}
       [ "$k" != "$kv" ] || { echo "error=expected name=value"; exit 2; }
       case "$k" in
         esd|anypair) case "$v" in 0|1) ;; *) echo "error=invalid $k"; exit 2 ;; esac ;;
+        timerunlock)
+          case "$v" in 0|1) ;; *) echo "error=invalid timerunlock"; exit 2 ;; esac
+          if [ "$v" = "1" ] && [ "$(read_unlock)" = "0" ] && [ "$ACCEPT" != "1" ]; then
+            echo "error=timerunlock=1 needs the accept-burnin token"; exit 2
+          fi
+          ;;
         doffdelay)
           case "$v" in ''|*[!0-9]*) echo "error=invalid doffdelay"; exit 2 ;; esac
           [ "$v" -le 60 ] || { echo "error=invalid doffdelay"; exit 2; }
@@ -197,14 +244,20 @@ case "$1" in
           case "$v" in ''|*[!0-9]*) echo "error=invalid offsleep"; exit 2 ;; esac
           [ "$v" -le 1440 ] || { echo "error=invalid offsleep"; exit 2; }
           ;;
+        onsleep)
+          onsleep_ok "$v" "$NEWUNLOCK" || { echo "error=invalid onsleep (1-30 min unless unlocked)"; exit 2; }
+          ;;
         *) echo "error=unknown option"; exit 2 ;;
       esac
     done
     for kv in "$@"; do
+      [ "$kv" = "accept-burnin" ] && continue
       k=${kv%%=*}; v=${kv#*=}
-      [ "$k" = "offsleep" ] && printf '%s\n' "$v" > "$MODDIR/offsleep"
       case "$k" in
-        esd|doffdelay) printf '%s\n' "$v" > "$MODDIR/$k" ;;
+        esd|doffdelay|offsleep|onsleep) printf '%s\n' "$v" > "$MODDIR/$k" ;;
+        timerunlock)
+          if [ "$v" = "1" ]; then printf '1\n' > "$MODDIR/timerunlock"; else rm -f "$MODDIR/timerunlock" 2>/dev/null; fi
+          ;;
         anypair)
           if [ "$v" = "1" ]; then
             printf '1\n' > "$MODDIR/anypair"
@@ -217,6 +270,10 @@ case "$1" in
           ;;
       esac
     done
+    # Locked again: keep the saved screens-on timer inside 1-30.
+    if [ "$(read_unlock)" = "0" ] && [ -f "$MODDIR/onsleep" ]; then
+      printf '%s\n' "$(read_onsleep)" > "$MODDIR/onsleep"
+    fi
     if [ ! -f "$PAUSED" ]; then sh "$MODDIR/supervise.sh" >/dev/null 2>&1; sleep 1; fi
     echo "ok=1"
     echo "pid=$(watcher_pid)"
@@ -275,7 +332,7 @@ case "$1" in
     echo "dir=$DST"
     ;;
   *)
-    echo "error=usage: status | set <mode sleep|displayoff|off> <delay 15-600> <esd 0|1> [<doff sleep|displayoff|off>] [confirm-never] [offsleep=0-1440] | opt <name>=<value>... (esd=0|1 doffdelay=0-60 anypair=0|1 offsleep=0-1440) | pause | resume | restore | exportlog"
+    echo "error=usage: status | set <mode sleep|displayoff|off> <delay 15-600> <esd 0|1> [<doff sleep|displayoff|off>] [confirm-never] [offsleep=0-1440] [onsleep=1-30] | opt <name>=<value>... (esd=0|1 doffdelay=0-60 anypair=0|1 offsleep=0-1440 onsleep=1-30 timerunlock=0|1 [accept-burnin]) | pause | resume | restore | exportlog"
     exit 2
     ;;
 esac

@@ -1,7 +1,7 @@
 # `gxr-display-off` - Galaxy XR display-off (KernelSU module)
 
-**Status: v1.0.0, confirmed working, live, on the owner's headset
-(I610UEU2AZF3),** including the take-off section.
+**Status: v1.1.0, confirmed working, live, on the owner's headset
+(I610UEU2AZF3),** including the take-off section and its sleep timers.
 
 Turns the Galaxy XR's own "eyes are gone" moment into a **visible** action. When
 the wearer's eyes have been absent for the configured delay, the module either
@@ -61,16 +61,27 @@ off allowed:
 |---|---|---|
 | `sleep` (default) | Stock: the system sleeps ~100 ms later | Stock wake (`XR_DON`) |
 | `displayoff` | Stock sleep held off; both panels blank (DCS `0x28`) ~1 s later, system awake | Panels restored (`0x29`) |
-| `off` | Stock sleep held off; nothing else | - |
+| `off` | Stock sleep held off; screens stay on until the `onsleep` timer sleeps it (default 5 min) | - |
 
 Changing it is **live** (Apply restarts the watcher). No reboot per change.
 
-### Off-headset sleep timer (`offsleep`)
+### Off-headset sleep timers (`offsleep`, `onsleep`)
 
-A text box in the take-off section: **sleep after being off your head for N
-minutes** (0-1440, **0 = never**, default 0). Used with take-off `displayoff`
-and `off` (take-off `sleep` already sleeps on take-off). It is different from
-the eye-loss `delay` (seconds without eyes while worn).
+Two text boxes in the take-off section, each shown only for its option
+(take-off `sleep` already sleeps on take-off, so it has none). Both are
+different from the eye-loss `delay` (seconds without eyes while worn).
+
+| Take-off option | Box | Range | Default |
+|---|---|---|---|
+| `displayoff` (screens black) | `offsleep` | 0-1440 min, 0 = never | 0 (never) |
+| `off` (neither ticked, screens stay ON) | `onsleep` | 1-30 min | 5 |
+
+`onsleep` keeps the screens lit until it fires, so it is locked to 1-30 min.
+The developer option **`timerunlock`** allows 0 (= never) up to 1440 min. It
+shows a disclaimer in its description and a pop-up that must be accepted
+(`webui.sh opt timerunlock=1` needs the token `accept-burnin`). **The module
+author is not responsible for burned-in screens or any other damage.**
+Turning `timerunlock` off pulls `onsleep` back into 1-30.
 
 Why it exists (OBS in AZF3 `services.jar`, see
 `02-Headset-Research/gxr-doff-livepatch-20261130/SCREEN-TIMEOUT-AND-STEAMLINK.md`):
@@ -81,7 +92,7 @@ Android screen-off timeout (`screen_off_timeout`, 30 min here) and
 The only remaining timeout is the attentive timeout, which is disabled here
 (`attentive_timeout` unset, `-1`). So with take-off `displayoff`/`off` an awake,
 untouched headset off your head stays awake until the battery runs out unless
-`offsleep` is set. When it fires the watcher sends `KEYCODE_SLEEP`; putting the
+its timer is set. When it fires the watcher sends `KEYCODE_SLEEP`; putting the
 headset on wakes it through the stock `XR_DON` wake.
 
 Also why a worn, untouched headset never sleeps while you watch something: no
@@ -106,8 +117,9 @@ must be **at least as strong** as the eye-loss setting
 - Each section then acts at its own timing: take-off after ~1 s, eye loss after
   `delay`. The panels are blanked while either wants it and restored only when
   neither does.
-- **Eye loss `off` + take-off `off`** means the headset never sleeps and never
-  blanks on its own. The WebUI shows a warning text (burn-in, battery, heat)
+- **Eye loss `off` + take-off `off`** means the headset never blanks on its own
+  and never sleeps while worn; off your head only the `onsleep` timer sleeps it
+  (never, if unlocked and set to 0). The WebUI shows a warning text (burn-in, battery, heat)
   whenever that pair is selected, and a blocking dialog with an "I understand"
   checkbox when it is applied. `webui.sh set off <delay> <esd> off` is refused
   unless the literal token `confirm-never` follows it.
@@ -168,7 +180,9 @@ updates.
 | `delay` | integer seconds, 15-600 | `90` | Shared inactivity delay before acting (matches the stock sleep timing). |
 | `esd` | `0` / `1` | `0` | `1` disables the ESD IRQ (`esd_check` -> 0) while blanked, so it cannot silently unblank during a long hold. |
 | `doff` | `sleep` / `displayoff` / `off` | `sleep` | What happens when the headset is taken off (see above). Live. |
-| `offsleep` | integer minutes, 0-1440 | `0` | Off-headset sleep timer: sleep after this long off head (0 = never). |
+| `offsleep` | integer minutes, 0-1440 | `0` | Take-off `displayoff`: sleep after this long off head (0 = never). |
+| `onsleep` | integer minutes, 1-30 (0-1440 if unlocked) | `5` | Take-off `off` (screens on): sleep after this long off head. |
+| `timerunlock` | `1` / absent | absent | Developer option: unlock `onsleep` (0 = never .. 1440). Burn-in risk. |
 | `doffdelay` | integer seconds, 0-60 | `1` | Developer option: seconds off head before take-off "Blank screens" blanks. |
 | `anypair` | `1` / absent | absent | Developer option: skip the priority rule. |
 | `paused` | marker (empty file) | absent | Written by WebUI **Pause**; cleared by **Resume** or **Apply**. A reboot starts the watcher regardless. |
@@ -179,10 +193,12 @@ shows the new values on its next refresh):
 ```sh
 M=/data/adb/modules/gxr-display-off
 # eye loss + take-off (validated, priority rule enforced, restarts the watcher)
-su -c "sh $M/webui.sh set displayoff 90 0 displayoff offsleep=0"
-#        set <eye sleep|displayoff|off> <delay 15-600> <esd 0|1> [<take-off sleep|displayoff|off>] [confirm-never] [offsleep=<min 0-1440>]
-# just the off-headset sleep timer (minutes, 0 = never)
-su -c "sh $M/webui.sh opt offsleep=60"
+su -c "sh $M/webui.sh set displayoff 90 0 displayoff offsleep=0 onsleep=5"
+#        set <eye sleep|displayoff|off> <delay 15-600> <esd 0|1> [<take-off sleep|displayoff|off>] [confirm-never] [offsleep=<0-1440>] [onsleep=<1-30>]
+# just the timers (minutes)
+su -c "sh $M/webui.sh opt offsleep=60 onsleep=10"
+# unlock the screens-on timer (burn-in risk, at your own risk)
+su -c "sh $M/webui.sh opt timerunlock=1 accept-burnin onsleep=0"
 # developer options (any subset, validated first, one watcher restart)
 su -c "sh $M/webui.sh opt doffdelay=1 anypair=0 esd=0"
 # read everything back
@@ -204,13 +220,15 @@ material (signals, byte strings, commands, recovery) lives in this README.
   **Pause** / **Resume** / **Restore displays now** / **Export logs**.
 - **Eyes not detected**: `Sleep headset` / `Blank screens, keep headset on` toggles
   (at most one) and the eye-loss `Delay` (15-600 s, default 90). **Apply**.
-- **Headset taken off**: the same two toggles for the proximity
-  sensor, the **Sleep headset after (minutes off your head)** text box (shown only under "Blank screens")
-  (0 = never), the priority-rule notice, and the OLED burn-in warning + dialog
-  for the both-off case. **Apply** (one Apply saves both sections).
+- **Headset taken off**: the same two toggles for the proximity sensor, a
+  **Sleep headset after (minutes off your head)** box under "Blank screens"
+  (`offsleep`) and another one when neither is ticked (`onsleep`, screens stay
+  on), the priority-rule notice, and the OLED burn-in warning + dialog for the
+  both-off case. **Apply** (one Apply saves both sections).
 - **Log tail**.
 - **Developer options** (collapsed, like the FT module's): `doffdelay`,
-  `anypair`, `esd`, **Save & restart watcher**, **Reset to defaults**.
+  `anypair`, `esd`, `timerunlock` (with the burn-in disclaimer + pop-up),
+  **Save & restart watcher**, **Reset to defaults**.
 - **Unsaved changes**: editing any control clears every "Saved." message and
   shows an `unsaved changes` pill on that card until it is saved. A refresh or
   a save in another card never overwrites a card that has unsaved edits.
@@ -297,7 +315,7 @@ it, and remember the PIN.
 **forward-slash** entry names and `module.prop` at the zip root:
 
 ```sh
-python tools/make_module_zip.py gxr-display-off dist/gxr-display-off-v1.0.0.zip
+python tools/make_module_zip.py gxr-display-off dist/gxr-display-off-v1.1.0.zip
 ```
 
 Windows zip tools (Compress-Archive, `ZipFile.CreateFromDirectory`) write

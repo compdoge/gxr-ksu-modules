@@ -11,7 +11,7 @@ The current contents are:
 | Module | What it does | Source |
 | --- | --- | --- |
 | `gxr-alvr` - Galaxy XR face tracking relay | Runs the headset-side face/eye relay (`gxr_alvr`) as root and streams the full face/eye parameter set to VRCFaceTracking over UDP 41463. | [`compdoge/gxr-root-ft`](https://github.com/compdoge/gxr-root-ft) |
-| `gxr-display-off` - Galaxy XR display-off | Sleeps the system or blanks both panels when the wearer's eyes are gone and when the headset is taken off, with an optional off-head sleep timer; WebUI to pick the behaviour. | this repo: [`gxr-display-off/`](gxr-display-off) |
+| `gxr-display-off` - Galaxy XR display-off | Sleeps the system or blanks both panels when the wearer's eyes are gone and when the headset is taken off, with off-head sleep timers; WebUI to pick the behaviour. | this repo: [`gxr-display-off/`](gxr-display-off) |
 | `gxr-handtracking-toggle` - Galaxy XR hand tracking toggle | The Manager Action button live-patches `surfaceflinger`'s own memory so the headset cannot switch its active input mode to HAND. Confirmed live: controllers keep tracking through a grip release while enabled. | this repo: [`gxr-handtracking-toggle/`](gxr-handtracking-toggle) |
 | `gxr-fanctl-focus` - Galaxy XR Fan Control (focus) | Fork of BreadDoesStuff's `gxr-fanctl`: fans at max only while Steam Link or Virtual Desktop is focused, stock Samsung fan curve otherwise. WebUI included. | this repo: [`gxr-fanctl-focus/`](gxr-fanctl-focus) |
 

@@ -10,7 +10,7 @@
     {
       "id": "gxr-display-off",
       "name": "Galaxy XR display-off",
-      "description": "Sleep or blank both panels when your eyes are gone and when you take the headset off, with an optional off-head sleep timer. WebUI included.",
+      "description": "Sleep or blank both panels when your eyes are gone and when you take the headset off, with off-head sleep timers. WebUI included.",
       "updateJson": "https://raw.githubusercontent.com/compdoge/gxr-ksu-modules/main/modules/gxr-display-off/update.json"
     },
     {

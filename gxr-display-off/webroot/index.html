@@ -47,6 +47,14 @@
   .radio label { margin:0; color:var(--fg); font-size:14px; }
   .radio .hint { margin-top:2px; }
   .sub-opt { margin:10px 0 0 27px; padding-left:12px; border-left:2px solid var(--line); }
+  .dangerbox { border:2px solid var(--err); background:#2e1616; color:#ffd0d0; border-radius:10px;
+               padding:12px; margin:12px 0 0; font-size:13px; }
+  .dangerbox .danger-title { color:var(--err); font-weight:700; text-transform:uppercase;
+               letter-spacing:.03em; margin-bottom:6px; }
+  .dangerbox label { color:#ffd0d0; }
+  .dangerbox .hint { color:#e8b4b4; }
+  .disclaimer { margin:10px 0 0; padding:8px 10px; border-radius:8px; background:#4a1c1c;
+               color:#fff; font-weight:700; font-size:13px; }
   .warnbox { border:1px solid #6b5420; background:#2a2312; color:var(--warn); border-radius:9px;
              padding:10px 12px; font-size:12.5px; margin:8px 0 0 27px; }
   .warnbox.hot { border-color:var(--err); background:#2e1616; color:#ffb3b3; }
@@ -118,15 +126,21 @@
     <div class="check"><input type="checkbox" id="cb-doff-sleep"><label for="cb-doff-sleep" style="margin:0">Sleep headset (stock, default)</label></div>
     <div class="check"><input type="checkbox" id="cb-doff-displayoff"><label for="cb-doff-displayoff" style="margin:0">Blank screens, keep headset on</label></div>
     <div id="offsleep-box" class="sub-opt hidden">
-      <label for="offsleep" style="margin-top:0">Sleep headset after (minutes off your head)</label>
+      <label for="offsleep" style="margin-top:0">Blank screens: sleep headset after (minutes off your head)</label>
       <input type="number" id="offsleep" inputmode="numeric" min="0" max="1440" placeholder="0">
       <div class="hint">Until then it stays awake with the screens black. 0 = never sleep (default).</div>
     </div>
     <div id="doff-rule" class="hint warn hidden"></div>
-    <div id="never-warn" class="warnbox hot hidden">
-      <b>OLED BURN-IN RISK.</b> <span id="never-what">Nothing will ever sleep the headset or turn its panels off.</span>
-      A still image left lit can <b>permanently burn into the micro-OLED panels</b>.
-      Use "Blank screens, keep headset on" if you just want it to stay awake.
+    <div id="onsleep-box" class="dangerbox hidden">
+      <div class="danger-title">Screens stay ON -- OLED burn-in risk</div>
+      <div>Neither option is ticked, so when you take the headset off the screens stay lit.
+        A still image can <b>permanently burn into the micro-OLED panels</b>.
+        Use "Blank screens, keep headset on" if you just want it to stay awake.
+        <span id="never-warn" class="hidden"><span id="never-what"></span></span></div>
+      <div class="disclaimer">Use at your own risk. The module author is not responsible if your screens burn in.</div>
+      <label for="onsleep">Safety sleep: sleep headset after (minutes off your head)</label>
+      <input type="number" id="onsleep" inputmode="numeric" min="1" max="30" placeholder="5">
+      <div class="hint" id="onsleep-hint">1-30 min (default 5).</div>
     </div>
     <div class="hint">Take-off can't be weaker than the eye setting (sleep &gt; blank &gt; nothing); it is raised to match automatically.</div>
     <div class="btns">
@@ -143,10 +157,28 @@
         <li><b>OLED burn-in:</b> a still image can permanently burn into the panels.</li>
         <li>Battery drain and heat while nobody wears it.</li>
       </ul>
-      <div class="check"><input type="checkbox" id="never-ack"><label for="never-ack" style="margin:0">I understand the risks</label></div>
+      <div class="disclaimer">Use at your own risk. The module author is not responsible if your screens burn in.</div>
+      <div class="check"><input type="checkbox" id="never-ack"><label for="never-ack" style="margin:0">I understand and accept the risk</label></div>
       <div class="btns">
         <button id="never-cancel">Cancel</button>
         <button class="danger" id="never-ok" disabled>I understand, save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="unlock-modal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="unlock-title">
+    <div class="modal">
+      <h3 id="unlock-title">Unlock the screens-on timer?</h3>
+      <ul>
+        <li>With the headset off and the screens on, the timer can be set to <b>never</b> or up to 24 h.</li>
+        <li><b>OLED burn-in:</b> a still image left lit can permanently burn into the panels.</li>
+      </ul>
+      <div class="disclaimer">Use at your own risk. The module author is not responsible if your screens
+        burn in or anything else is damaged.</div>
+      <div class="check"><input type="checkbox" id="unlock-ack"><label for="unlock-ack" style="margin:0">I accept that the author is not responsible for burn-in</label></div>
+      <div class="btns">
+        <button id="unlock-cancel">Cancel</button>
+        <button class="danger" id="unlock-ok" disabled>Unlock</button>
       </div>
     </div>
   </div>
@@ -176,6 +208,13 @@
       <div class="hint">Advanced, leave off. The panels' ESD (static) check can turn black screens back
         on during a very long blank; on = pause that check while blanked.</div>
     </div>
+    <div class="opt">
+      <div class="head"><span class="flag">timerunlock</span>
+        <select id="opt-timerunlock"><option value="0">off</option><option value="1">on</option></select></div>
+      <div class="hint"><b>Burn-in risk.</b> On = the "screens stay on" timer can be 0 (never sleep) or up
+        to 1440 min. Off (default) = 1-30 min. <b>The module author is not responsible for burned-in
+        screens or any other damage.</b></div>
+    </div>
     <div class="btns">
       <button class="primary" id="btn-dev-save">Save &amp; restart watcher</button>
       <button id="btn-dev-reset">Reset to defaults</button>
@@ -192,6 +231,8 @@ var SAVED_MODE = "displayoff";
 var ANYPAIR = false;        /* Developer option: allow any eye-loss / take-off pair */
 var SAVED_ESD = "0";
 var SAVED_OFFSLEEP = "0";
+var SAVED_ONSLEEP = "5";
+var SAVED_UNLOCK = false;   /* developer option timerunlock (saved value) */
 /* Unsaved-changes tracking per card. A card with unsaved edits is never
    overwritten by a refresh, and every result message is cleared on any edit. */
 var DIRTY = { eye: false, doff: false, dev: false };
@@ -291,6 +332,8 @@ function refresh(quiet) {
     SAVED_MODE = m;
     SAVED_ESD = (s.esd === "1") ? "1" : "0";
     SAVED_OFFSLEEP = s.offsleep || "0";
+    SAVED_ONSLEEP = s.onsleep || "5";
+    SAVED_UNLOCK = (s.timerunlock === "1");
     $("doffdelay-s").textContent = s.doffdelay || "1";
     ANYPAIR = (s.anypair === "1");   /* saved value; the dev select is only a draft */
     if (!quiet) {
@@ -300,18 +343,25 @@ function refresh(quiet) {
         $("cb-sleep").checked = (m === "sleep");
         $("cb-displayoff").checked = (m === "displayoff");
       }
-      if (!DIRTY.doff) { setDoff(s.doff || "sleep"); $("offsleep").value = s.offsleep || "0"; }
+      if (!DIRTY.doff) {
+        setDoff(s.doff || "sleep");
+        $("offsleep").value = s.offsleep || "0";
+        $("onsleep").value = s.onsleep || "5";
+      }
       if (!DIRTY.dev) {
         $("opt-doffdelay").value = s.doffdelay || "1";
         $("opt-anypair").value = (s.anypair === "1") ? "1" : "0";
         $("opt-esd").value = SAVED_ESD;
+        $("opt-timerunlock").value = SAVED_UNLOCK ? "1" : "0";
       }
     }
 
     var bd = $("s-body");
     if (s.body === "on") { bd.textContent = "worn"; bd.className = "mono ok"; }
     else if (s.body === "off") {
-      var os = Number(s.offsleep || "0"), oi = Number(s.offidle || "0");
+      var oi = Number(s.offidle || "0");
+      var os = (SAVED_DOFF === "displayoff") ? Number(s.offsleep || "0")
+             : (SAVED_DOFF === "off") ? Number(s.onsleep || "5") : 0;
       bd.textContent = "taken off (" + oi + "s)" +
         ((os > 0 && SAVED_DOFF !== "sleep") ? (" - sleeps in " + Math.max(0, os * 60 - oi) + "s") : "");
       bd.className = "mono warn";
@@ -390,14 +440,23 @@ var STRENGTH = { off: 0, displayoff: 1, sleep: 2 };
 /* The off-head sleep timer only means something when take-off keeps the
    headset awake (Display off, or nothing), so it is shown only then. */
 function updateSubOpt() {
-  $("offsleep-box").classList.toggle("hidden", currentDoff() === "sleep");
-  /* The burn-in warning depends on the timer: 0 = lit forever, N = lit for N min. */
-  var n = Number($("offsleep").value.trim() || "0");
-  var what = (n > 0)
-    ? "While worn the screens never blank or sleep; off your head they stay lit for up to " + n + " min before it sleeps."
+  var d = currentDoff();
+  $("offsleep-box").classList.toggle("hidden", d !== "displayoff");
+  $("onsleep-box").classList.toggle("hidden", d !== "off");
+  /* Screens-on timer range: 1-30 unless unlocked in Developer options. */
+  $("onsleep").min = SAVED_UNLOCK ? "0" : "1";
+  $("onsleep").max = SAVED_UNLOCK ? "1440" : "30";
+  $("onsleep-hint").textContent = SAVED_UNLOCK
+    ? "Unlocked: 0 = never sleep, up to 1440 min. The screens stay lit until then."
+    : "1-30 min (default 5). The screens stay lit until then, so keep it short.";
+  /* The burn-in warning depends on the screens-on timer: 0 = lit forever. */
+  var n = Number($("onsleep").value.trim() || "5");
+  $("never-what").textContent = (n > 0)
+    ? " Eye loss is off too, so while you wear it the screens never blank either."
+    : " With 0 and eye loss off, nothing will ever sleep the headset or turn its screens off.";
+  $("never-li").textContent = (n > 0)
+    ? "While worn the screens never blank or sleep; off your head they stay lit for up to " + n + " min."
     : "Nothing will ever sleep the headset or turn its screens off.";
-  $("never-what").textContent = what;
-  $("never-li").textContent = what;
 }
 
 function enforceRule(changedByUser) {
@@ -431,9 +490,10 @@ function enforceRule(changedByUser) {
 /* Second warning: a blocking in-page dialog (Android WebView may not show
    window.confirm at all, so it is not used). Resolves true only when the user
    ticks the acknowledgement and presses the red button. */
-function confirmNever() {
+function confirmNever() { return confirmDialog("never"); }
+function confirmDialog(name) {
   return new Promise(function (resolve) {
-    var bg = $("never-modal"), ack = $("never-ack"), ok = $("never-ok"), no = $("never-cancel");
+    var bg = $(name + "-modal"), ack = $(name + "-ack"), ok = $(name + "-ok"), no = $(name + "-cancel");
     ack.checked = false; ok.disabled = true;
     bg.classList.remove("hidden");
     no.focus();
@@ -449,9 +509,26 @@ function confirmNever() {
   });
 }
 
+/* Range checks for the two timers, done before any confirmation pop-up. */
+function timersValid(resultEl) {
+  var os = $("offsleep").value.trim() || "0";
+  if (!/^\d+$/.test(os) || Number(os) > 1440) {
+    setResult(resultEl, "Blank screens timer: 0-1440 minutes.", "err");
+    return false;
+  }
+  var ons = $("onsleep").value.trim() || "5";
+  var onMin = SAVED_UNLOCK ? 0 : 1, onMax = SAVED_UNLOCK ? 1440 : 30;
+  if (!/^\d+$/.test(ons) || Number(ons) < onMin || Number(ons) > onMax) {
+    setResult(resultEl, "Screens-on timer: " + onMin + "-" + onMax + " minutes.", "err");
+    return false;
+  }
+  return true;
+}
+
 function applySettings(resultEl) {
   if (BUSY) return;
   enforceRule(false);
+  if (!timersValid(resultEl)) return;
   var doff = currentDoff();
   /* Pop-up every time "nothing on eye loss AND nothing on take-off" is newly
      chosen; once it is saved, re-applying other settings does not ask again. */
@@ -461,7 +538,8 @@ function applySettings(resultEl) {
       if (yes) { doApply(resultEl, doff); }
       else {
         setDoff(SAVED_DOFF); enforceRule(false);
-        if (($("offsleep").value.trim() || "0") === SAVED_OFFSLEEP) markClean("doff");
+        if (($("offsleep").value.trim() || "0") === SAVED_OFFSLEEP &&
+            ($("onsleep").value.trim() || "5") === SAVED_ONSLEEP) markClean("doff");
         setResult(resultEl, "Cancelled: nothing was saved.");
       }
     });
@@ -479,14 +557,13 @@ function doApply(resultEl, doff) {
     return;
   }
   var esd = SAVED_ESD;   /* ESD is a developer option with its own Save */
+  if (!timersValid(resultEl)) return;
   var os = $("offsleep").value.trim() || "0";
-  if (!/^\d+$/.test(os) || Number(os) > 1440) {
-    setResult(resultEl, "Timer: 0-1440 minutes.", "err");
-    return;
-  }
+  var ons = $("onsleep").value.trim() || "5";
   setBusy(true);
   setResult(resultEl, "Applying...");
-  var cmd = "sh " + MOD + "/webui.sh set " + mode + " " + d + " " + esd + " " + doff + " offsleep=" + os;
+  var cmd = "sh " + MOD + "/webui.sh set " + mode + " " + d + " " + esd + " " + doff +
+            " offsleep=" + os + " onsleep=" + ons;
   if (doff === "off" && mode === "off") cmd += " confirm-never";
   ksuExec(cmd).then(function (r) {
     var s = parseKV(r.stdout);
@@ -513,9 +590,27 @@ function saveDev(reset) {
   }
   var ap = reset ? "0" : $("opt-anypair").value;
   var esd = reset ? "0" : $("opt-esd").value;
+  var tu = reset ? "0" : $("opt-timerunlock").value;
+  var cmd = "sh " + MOD + "/webui.sh opt doffdelay=" + dd + " anypair=" + ap + " esd=" + esd +
+            " timerunlock=" + tu;
+  if (tu === "1" && !SAVED_UNLOCK) {
+    /* Newly unlocking: the disclaimer dialog must be accepted first. */
+    confirmDialog("unlock").then(function (yes) {
+      if (yes) { sendDev(cmd + " accept-burnin", reset); }
+      else {
+        $("opt-timerunlock").value = "0";
+        setResult($("dev-result"), "Cancelled: nothing was saved.");
+      }
+    });
+    return;
+  }
+  sendDev(cmd, reset);
+}
+
+function sendDev(cmd, reset) {
   setBusy(true);
   setResult($("dev-result"), reset ? "Resetting..." : "Saving...");
-  ksuExec("sh " + MOD + "/webui.sh opt doffdelay=" + dd + " anypair=" + ap + " esd=" + esd).then(function (r) {
+  ksuExec(cmd).then(function (r) {
     var s = parseKV(r.stdout);
     if (r.errno === 0 && s.ok === "1") {
       markClean("dev");
@@ -590,8 +685,8 @@ document.addEventListener("DOMContentLoaded", function () {
   $("btn-dev-reset").addEventListener("click", function () { saveDev(true); });
   /* Any edit: clear the saved messages and mark that card unsaved. */
   [["eye", ["cb-sleep", "cb-displayoff", "delay"]],
-   ["doff", ["cb-doff-sleep", "cb-doff-displayoff", "offsleep"]],
-   ["dev", ["opt-doffdelay", "opt-anypair", "opt-esd"]]].forEach(function (g) {
+   ["doff", ["cb-doff-sleep", "cb-doff-displayoff", "offsleep", "onsleep"]],
+   ["dev", ["opt-doffdelay", "opt-anypair", "opt-esd", "opt-timerunlock"]]].forEach(function (g) {
     g[1].forEach(function (id) {
       ["input", "change"].forEach(function (ev) {
         $(id).addEventListener(ev, function () { markDirty(g[0]); });
@@ -603,6 +698,7 @@ document.addEventListener("DOMContentLoaded", function () {
     $(id).addEventListener("change", function () { if (!ANYPAIR) markDirty("doff"); });
   });
   $("offsleep").addEventListener("input", updateSubOpt);
+  $("onsleep").addEventListener("input", updateSubOpt);
   $("btn-apply").addEventListener("click", function () { applySettings($("save-result")); });
   $("btn-refresh").addEventListener("click", refresh);
   $("btn-pause").addEventListener("click", function () {

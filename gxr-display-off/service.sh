@@ -1,31 +1,26 @@
 #!/system/bin/sh
-# gxr-display-off - KernelSU boot service script.
+# gxr-display-off - KernelSU boot service script (v2).
 #
-# Registers the eye-driven watcher at boot (and in late-load mode):
-#   1. make sure debugfs is mounted (the DSI tx_cmd nodes live there),
-#   2. start the watcher through supervise.sh (which respawns it and keeps the
-#      fail-safe restore).
-#
-# Never block boot: this returns as soon as the supervised watcher is started in
-# the background (supervise.sh backgrounds it with setsid).
-#
-# The stock eye-sleep suppression is done by watch.sh itself, once, at start.
-# MODDIR = the module dir.
+# Starts the watcher through supervise.sh (which respawns it, hands stock
+# behaviour back and turns the screens on after any watcher exit).
+# Never blocks boot: supervise.sh backgrounds the watcher with setsid.
 MODDIR=${0%/*}
 [ -f "$MODDIR/module.prop" ] || MODDIR=/data/adb/modules/gxr-display-off
-
-# debugfs: /sys/kernel/debug/dri exists only after debugfs is mounted. Mount it
-# only when it is missing (idempotent, reversible with umount).
-if [ ! -d /sys/kernel/debug/dri ]; then
-  mount -t debugfs none /sys/kernel/debug 2>/dev/null
-fi
 
 # late_start can be very early; give SystemUI/logcat/surfaceflinger a moment.
 sleep 8
 
-# A reboot always brings the module up: clear the WebUI "Pause" marker so a pause
-# is transient (it lasts until Resume or a reboot). Without this, a stale paused
-# file left in the module dir would keep the watcher stopped after a reboot.
+# A reboot always brings the module up: a WebUI "Pause" lasts until Resume or
+# a reboot.
 rm -f "$MODDIR/paused" 2>/dev/null
+
+# A fresh boot starts from "worn, eyes present, awake": state files from before
+# the reboot are stale. The screen file goes too: a reboot powered the screens
+# on anyway.
+rm -f /data/local/tmp/gxr-display-off.state /data/local/tmp/gxr-display-off.body \
+      /data/local/tmp/gxr-display-off.state.unknown /data/local/tmp/gxr-display-off.awake \
+      /data/local/tmp/gxr-display-off.screen /data/local/tmp/gxr-display-off.panel \
+      /data/local/tmp/gxr-display-off.hb /data/local/tmp/gxr-display-off.lock/pid 2>/dev/null
+rmdir /data/local/tmp/gxr-display-off.lock 2>/dev/null
 
 sh "$MODDIR/supervise.sh"

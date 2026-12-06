@@ -82,27 +82,27 @@
 </head>
 <body>
   <h1>Galaxy XR display-off</h1>
-  <div class="sub">Sleep or blank the panels on eye loss and take-off</div>
+  <div class="sub">Choose when the headset sleeps, or turn the screens off instead (v2: through SurfaceFlinger)</div>
 
   <div class="card">
     <h2>Status <span id="bridge" class="pill">connecting...</span><span id="mode" class="pill">-</span></h2>
     <dl>
       <dt>Eye state</dt><dd id="s-eye" class="mono">-</dd>
       <dt>Countdown</dt><dd id="s-countdown" class="mono">-</dd>
-      <dt>Panels</dt><dd id="s-panel" class="mono">-</dd>
+      <dt>Screens</dt><dd id="s-panel" class="mono">-</dd>
       <dt>Watcher pid</dt><dd id="s-pid" class="mono">-</dd>
       <dt>Delay</dt><dd id="s-delay" class="mono">-</dd>
-      <dt>ESD guard</dt><dd id="s-esd" class="mono">-</dd>
       <dt>Headset</dt><dd id="s-body" class="mono">-</dd>
       <dt>Take-off</dt><dd id="s-doff" class="mono">-</dd>
     </dl>
     <div class="btns">
       <button id="btn-pause" title="Stop the watcher and restore the displays, without a reboot">Pause</button>
       <button id="btn-resume" title="Start the watcher again">Resume</button>
-      <button id="btn-restore" title="Unblank both panels now (writes DCS 0x29)">Restore displays now</button>
-      <button id="btn-export" title="Copy the logs to /sdcard/Download">Export logs</button>
+      <button id="btn-restore" title="Turn the screens on now if the module turned them off">Screens on now</button>
+      <button id="btn-export" title="Copy the logs to /sdcard/Download/gxr-display-off-logs">Export logs</button>
     </div>
-    <div class="hint">Pause = module off, stock sleep back. Pause before disabling the module.</div>
+    <div class="hint">Pause = module off, stock sleep back, screens on. Pause before disabling the module.</div>
+    <div id="fail-warn" class="warnbox hidden" style="margin-left:0"></div>
     <div id="act-result" class="hint result"></div>
   </div>
 
@@ -112,7 +112,14 @@
     <div class="check"><input type="checkbox" id="cb-displayoff"><label for="cb-displayoff" style="margin:0">Blank screens, keep headset on</label></div>
     <label for="delay">Delay (seconds)</label>
     <input type="number" id="delay" min="15" max="600" placeholder="90">
-    <div class="hint">Delay: seconds without your eyes while you wear it (15-600).</div>
+    <div class="hint">Delay: seconds without your eyes while you wear it (15-600). Sleep at 90 s is the
+      stock behaviour (the module leaves it to the system).</div>
+    <div id="eye-blank-note" class="hint hidden">Blank screens keeps the headset awake while you wear it with
+      your eyes closed, for as long as that lasts (no timer): VRChat, music and calls keep running and it
+      uses battery. Open your eyes and the screens come back in about half a second.</div>
+    <div id="eye-off-warn" class="warnbox hidden" style="margin-left:0"><b>Nothing:</b> the screens stay lit
+      while you wear it without your eyes. A still image can <b>permanently burn into the micro-OLED
+      screens</b>. Use at your own risk.</div>
     <div class="btns">
       <button class="primary" id="btn-apply">Apply</button>
       <button id="btn-refresh">Refresh</button>
@@ -127,10 +134,21 @@
     <div class="check"><input type="checkbox" id="cb-doff-displayoff"><label for="cb-doff-displayoff" style="margin:0">Blank screens, keep headset on</label></div>
     <div id="offsleep-box" class="sub-opt hidden">
       <label for="offsleep" style="margin-top:0">Blank screens: sleep headset after (minutes off your head)</label>
-      <input type="number" id="offsleep" inputmode="numeric" min="0" max="1440" placeholder="0">
-      <div class="hint">Until then it stays awake with the screens black. 0 = never sleep (default).</div>
+      <input type="number" id="offsleep" inputmode="numeric" min="1" max="1440" placeholder="30">
+      <div class="hint" id="offsleep-hint">1-1440 min (default 30). Until then it stays awake with the screens black.</div>
+      <div class="hint">Blank screens keeps the headset awake: battery use, apps keep running. If the screens
+        cannot be turned off, it sleeps after 5 min instead (developer option failsleep).</div>
     </div>
     <div id="doff-rule" class="hint warn hidden"></div>
+    <div id="noroot-warn" class="warnbox hidden" style="margin-left:0">
+      <b>Needs root to run.</b> Blanking and the sleep timer only work while this module is running.
+      If you boot the headset <b>without root</b>, nothing blanks the screens and
+      <span id="noroot-what">the headset sleeps up to 5 min after you take it off, with the screens on until then.</span>
+      This time is not fixed: it follows your timer above (timer + 1 min, never more than 5 min),
+      so a shorter timer also shortens it.
+      A normal reboot hands take-off back to stock (sleep right away); a forced restart or power cut may not.
+      Press Pause before you use the headset unrooted: then it sleeps right away when you take it off.
+    </div>
     <div id="onsleep-box" class="dangerbox hidden">
       <div class="danger-title">Screens stay ON -- OLED burn-in risk</div>
       <div>Neither option is ticked, so when you take the headset off the screens stay lit.
@@ -142,7 +160,7 @@
       <input type="number" id="onsleep" inputmode="numeric" min="1" max="30" placeholder="5">
       <div class="hint" id="onsleep-hint">1-30 min (default 5).</div>
     </div>
-    <div class="hint">Take-off can't be weaker than the eye setting (sleep &gt; blank &gt; nothing); it is raised to match automatically.</div>
+    <div class="hint" id="prio-hint">Take-off can't be weaker than the eye setting (sleep &gt; blank &gt; nothing); it is raised to match automatically.</div>
     <div class="btns">
       <button class="primary" id="btn-doff-apply">Apply</button>
     </div>
@@ -153,8 +171,8 @@
     <div class="modal">
       <h3 id="never-title">Turn off all sleep and blanking?</h3>
       <ul>
-        <li id="never-li">The headset <b>never</b> sleeps or turns its panels off.</li>
-        <li><b>OLED burn-in:</b> a still image can permanently burn into the panels.</li>
+        <li id="never-li">The headset <b>never</b> sleeps or turns its screens off.</li>
+        <li><b>OLED burn-in:</b> a still image can permanently burn into the screens.</li>
         <li>Battery drain and heat while nobody wears it.</li>
       </ul>
       <div class="disclaimer">Use at your own risk. The module author is not responsible if your screens burn in.</div>
@@ -166,12 +184,31 @@
     </div>
   </div>
 
+  <div id="eyeoff-modal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="eyeoff-title">
+    <div class="modal">
+      <h3 id="eyeoff-title">Keep the screens on without your eyes?</h3>
+      <ul>
+        <li>With neither option ticked, the screens stay lit while you wear the headset with your eyes
+          closed or the headset on a stand, until something else sleeps it.</li>
+        <li><b>OLED burn-in:</b> a still image can permanently burn into the screens.</li>
+      </ul>
+      <div class="disclaimer">Use at your own risk. The module author is not responsible if your screens burn in.</div>
+      <div class="check"><input type="checkbox" id="eyeoff-ack"><label for="eyeoff-ack" style="margin:0">I understand and accept the risk</label></div>
+      <div class="btns">
+        <button id="eyeoff-cancel">Cancel</button>
+        <button class="danger" id="eyeoff-ok" disabled>I understand, save</button>
+      </div>
+    </div>
+  </div>
+
   <div id="unlock-modal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="unlock-title">
     <div class="modal">
-      <h3 id="unlock-title">Unlock the screens-on timer?</h3>
+      <h3 id="unlock-title">Unlock "never" for the off-head timers?</h3>
       <ul>
-        <li>With the headset off and the screens on, the timer can be set to <b>never</b> or up to 24 h.</li>
-        <li><b>OLED burn-in:</b> a still image left lit can permanently burn into the panels.</li>
+        <li>Both off-head timers can be set to <b>never</b>, and the screens-on timer up to 24 h.</li>
+        <li>With "never", a headset left awake off your head may stay awake until the battery dies, and
+          the screens are only as safe as the blank (anything that turns them back on is a risk).</li>
+        <li><b>OLED burn-in:</b> a still image left lit can permanently burn into the screens.</li>
       </ul>
       <div class="disclaimer">Use at your own risk. The module author is not responsible if your screens
         burn in or anything else is damaged.</div>
@@ -203,17 +240,19 @@
         blank only. Off (default) = take-off is raised to match the eye setting.</div>
     </div>
     <div class="opt">
-      <div class="head"><span class="flag">esd</span>
-        <select id="opt-esd"><option value="0">off</option><option value="1">on</option></select></div>
-      <div class="hint">Advanced, leave off. The panels' ESD (static) check can turn black screens back
-        on during a very long blank; on = pause that check while blanked.</div>
+      <div class="head"><span class="flag">failsleep</span>
+        <select id="opt-failsleep"><option value="1">on</option><option value="0">off</option></select></div>
+      <div class="hint">On (default) = if the screens should be off but could not be turned off for 5 min
+        (in total within 10 min), the headset sleeps. Off = only your normal timer applies.
+        <b>With failsleep off and a "never" timer, screens that cannot be turned off stay lit off your
+        head with nothing to sleep the headset - burn-in risk.</b></div>
     </div>
     <div class="opt">
       <div class="head"><span class="flag">timerunlock</span>
         <select id="opt-timerunlock"><option value="0">off</option><option value="1">on</option></select></div>
-      <div class="hint"><b>Burn-in risk.</b> On = the "screens stay on" timer can be 0 (never sleep) or up
-        to 1440 min. Off (default) = 1-30 min. <b>The module author is not responsible for burned-in
-        screens or any other damage.</b></div>
+      <div class="hint"><b>Burn-in risk.</b> On = both off-head timers can be 0 (never sleep), and the
+        "screens stay on" timer up to 1440 min. Off (default) = Blank screens 1-1440 min, screens stay on
+        1-30 min. <b>The module author is not responsible for burned-in screens or any other damage.</b></div>
     </div>
     <div class="btns">
       <button class="primary" id="btn-dev-save">Save &amp; restart watcher</button>
@@ -227,9 +266,9 @@
 var MOD = "/data/adb/modules/gxr-display-off";
 var BUSY = false;
 var SAVED_DOFF = "sleep";   /* the take-off choice last read from / written to the module */
-var SAVED_MODE = "displayoff";
+var SAVED_MODE = "sleep";
 var ANYPAIR = false;        /* Developer option: allow any eye-loss / take-off pair */
-var SAVED_ESD = "0";
+var SAVED_FAILSLEEP = "1";
 var SAVED_OFFSLEEP = "0";
 var SAVED_ONSLEEP = "5";
 var SAVED_UNLOCK = false;   /* developer option timerunlock (saved value) */
@@ -268,8 +307,8 @@ function ksuExec(command) {
     var timer = setTimeout(function () {
       if (done) return;
       done = true; delete window[name];
-      resolve({ errno: -1, stdout: "", stderr: "timed out waiting for root shell" });
-    }, 15000);
+      resolve({ errno: -1, stdout: "", stderr: "no answer from the root shell after 30 s - it may still be applying; check Status" });
+    }, 30000);
     window[name] = function (errno, stdout, stderr) {
       if (done) return;
       done = true; clearTimeout(timer); delete window[name];
@@ -299,14 +338,25 @@ function setBusy(b) {
    "btn-export", "btn-doff-apply", "btn-dev-save", "btn-dev-reset"].forEach(function (id) { $(id).disabled = b; });
 }
 
-/* Pause/resume only make sense one way round: Pause needs a running watcher,
-   Resume needs one that is stopped or paused. Called after setBusy(false). */
+/* Pause works whenever not paused (a supervisor between restarts has no
+   watcher pid but would start one again); Resume needs a stopped or paused
+   watcher. Called after setBusy(false). */
 function applyRelayState(s) {
   var paused = (s.paused === "1");
   var running = !!s.pid;
-  $("btn-pause").disabled = paused || !running;
+  $("btn-pause").disabled = paused;
   $("btn-resume").disabled = running && !paused;
 }
+
+/* What happened to the watcher after a save / resume (webui.sh starts it in
+   the background and returns at once). */
+function startText(s) {
+  if (s.blocked === "1") return " Not started: the module is disabled in the KernelSU Manager.";
+  if (s.paused === "1") return " Watcher paused (Resume to start it).";
+  if (s.starting === "1") return " Watcher restarting (see Status in a few seconds).";
+  return "";
+}
+function laterRefresh() { setTimeout(function () { refresh(true); }, 4000); setTimeout(function () { refresh(true); }, 12000); }
 
 function refresh(quiet) {
   if (!quiet) setBusy(true);
@@ -322,16 +372,16 @@ function refresh(quiet) {
     $("bridge").className = "pill ok";
     var s = parseKV(r.stdout);
 
-    var m = s.mode || "displayoff";
+    var m = s.mode || "sleep";
     var mp = $("mode");
     if (m === "sleep") { mp.textContent = "eyes: sleep"; mp.className = "pill ok"; }
     else if (m === "displayoff") { mp.textContent = "eyes: blank"; mp.className = "pill ok"; }
-    else { mp.textContent = "off"; mp.className = "pill"; }
+    else { mp.textContent = "eyes: nothing"; mp.className = "pill warn"; }
 
     SAVED_DOFF = s.doff || "sleep";
     SAVED_MODE = m;
-    SAVED_ESD = (s.esd === "1") ? "1" : "0";
-    SAVED_OFFSLEEP = s.offsleep || "0";
+    SAVED_FAILSLEEP = (s.failsleep === "0") ? "0" : "1";
+    SAVED_OFFSLEEP = s.offsleep || "30";
     SAVED_ONSLEEP = s.onsleep || "5";
     SAVED_UNLOCK = (s.timerunlock === "1");
     $("doffdelay-s").textContent = s.doffdelay || "1";
@@ -345,13 +395,13 @@ function refresh(quiet) {
       }
       if (!DIRTY.doff) {
         setDoff(s.doff || "sleep");
-        $("offsleep").value = s.offsleep || "0";
+        $("offsleep").value = s.offsleep || "30";
         $("onsleep").value = s.onsleep || "5";
       }
       if (!DIRTY.dev) {
         $("opt-doffdelay").value = s.doffdelay || "1";
         $("opt-anypair").value = (s.anypair === "1") ? "1" : "0";
-        $("opt-esd").value = SAVED_ESD;
+        $("opt-failsleep").value = SAVED_FAILSLEEP;
         $("opt-timerunlock").value = SAVED_UNLOCK ? "1" : "0";
       }
     }
@@ -360,7 +410,7 @@ function refresh(quiet) {
     if (s.body === "on") { bd.textContent = "worn"; bd.className = "mono ok"; }
     else if (s.body === "off") {
       var oi = Number(s.offidle || "0");
-      var os = (SAVED_DOFF === "displayoff") ? Number(s.offsleep || "0")
+      var os = (SAVED_DOFF === "displayoff") ? Number(s.offsleep || "30")
              : (SAVED_DOFF === "off") ? Number(s.onsleep || "5") : 0;
       bd.textContent = "taken off (" + oi + "s)" +
         ((os > 0 && SAVED_DOFF !== "sleep") ? (" - sleeps in " + Math.max(0, os * 60 - oi) + "s") : "");
@@ -384,7 +434,13 @@ function refresh(quiet) {
     else { eye.textContent = "unknown"; eye.className = "mono"; }
 
     var cd = $("s-countdown");
-    if (s.eye === "no-eyes") {
+    if (m === "off") {
+      cd.textContent = "nothing (screens stay on without eyes)";
+      cd.className = "mono warn";
+    } else if (m === "sleep" && (s.delay || "90") === "90" && s.eye === "no-eyes") {
+      cd.textContent = "stock eye-sleep (90 s, gone " + (s.idle || "0") + "s)";
+      cd.className = "mono warn";
+    } else if (s.eye === "no-eyes") {
       cd.textContent = "acts in " + (s.remaining || "0") + "s (gone " + (s.idle || "0") + "s)";
       cd.className = "mono warn";
     } else if (s.eye === "eyes") {
@@ -396,13 +452,25 @@ function refresh(quiet) {
     }
 
     var pn = $("s-panel");
-    if (s.panel === "blanked") { pn.textContent = "Blanked"; pn.className = "mono warn"; }
-    else { pn.textContent = "On"; pn.className = "mono ok"; }
+    var fw = $("fail-warn");
+    fw.classList.add("hidden");
+    if (s.panel === "asleep") { pn.textContent = "Off (asleep)"; pn.className = "mono"; }
+    else if (s.panel === "blanked") { pn.textContent = "Off (headset awake)"; pn.className = "mono warn"; }
+    else if (s.panel === "blanking") { pn.textContent = "Turning off..."; pn.className = "mono warn"; }
+    else if (s.panel === "failing") {
+      pn.textContent = "Blank failing - retrying (" + (s.failing || "0") + "s)"; pn.className = "mono err";
+      fw.textContent = "Could not turn the screens off - retrying. " +
+        ((s.failsleep === "0") ? "failsleep is off: only your normal timer applies."
+          : "The headset sleeps once the screens have stayed on for 5 min in total (within 10 min).") +
+        ((s.blamepause === "1") ? " Paused after 2 crashes right after the module's switch: it tries again on the next take-off, put-on, eye loss or wake." : "");
+      fw.classList.remove("hidden");
+    } else { pn.textContent = "On"; pn.className = "mono ok"; }
 
-    $("s-pid").textContent = s.pid || ((s.paused === "1") ? "(paused)" : "(not running)");
+    $("s-pid").textContent = s.pid || ((s.paused === "1") ? "(paused)"
+      : (s.blocked === "1") ? "(disabled in the Manager)"
+      : (s.supervisor === "1") ? "(restarting)" : "(not running)");
     $("s-pid").className = s.pid ? "mono ok" : "mono err";
     $("s-delay").textContent = (s.delay || "90") + " s";
-    $("s-esd").textContent = (s.esd === "1") ? "disabled while blanked" : "left enabled";
     $("s-log").textContent = (s.tail || "-").split("~").join("\n");
 
     if (!quiet) setBusy(false);
@@ -441,8 +509,22 @@ var STRENGTH = { off: 0, displayoff: 1, sleep: 2 };
    headset awake (Display off, or nothing), so it is shown only then. */
 function updateSubOpt() {
   var d = currentDoff();
+  $("eye-blank-note").classList.toggle("hidden", currentMode() !== "displayoff");
+  $("eye-off-warn").classList.toggle("hidden", currentMode() !== "off");
+  /* No-root warning: what is left behind if the module does not run. */
+  $("noroot-warn").classList.toggle("hidden", d === "sleep");
+  var t = (d === "displayoff") ? Number($("offsleep").value.trim() || "30")
+                               : Number($("onsleep").value.trim() || "5");
+  $("noroot-what").textContent = (t > 0)
+    ? "the headset only sleeps up to " + Math.min(t + 1, 5) + " min after you take it off (with your current timer), with the screens on until then."
+    : "the headset only sleeps up to 5 min after you take it off, with the screens on until then.";
   $("offsleep-box").classList.toggle("hidden", d !== "displayoff");
   $("onsleep-box").classList.toggle("hidden", d !== "off");
+  /* Blank screens timer: 1-1440, 0 (never) only when unlocked. */
+  $("offsleep").min = SAVED_UNLOCK ? "0" : "1";
+  $("offsleep-hint").textContent = SAVED_UNLOCK
+    ? "Unlocked: 0 = never sleep, 1-1440 min. Until then it stays awake with the screens black."
+    : "1-1440 min (default 30). Until then it stays awake with the screens black.";
   /* Screens-on timer range: 1-30 unless unlocked in Developer options. */
   $("onsleep").min = SAVED_UNLOCK ? "0" : "1";
   $("onsleep").max = SAVED_UNLOCK ? "1440" : "30";
@@ -462,6 +544,7 @@ function updateSubOpt() {
 function enforceRule(changedByUser) {
   var eye = currentMode();
   var rule = $("doff-rule");
+  $("prio-hint").classList.toggle("hidden", ANYPAIR);
   if (ANYPAIR) {
     rule.classList.add("hidden");
     $("cb-doff-displayoff").disabled = false;
@@ -511,9 +594,10 @@ function confirmDialog(name) {
 
 /* Range checks for the two timers, done before any confirmation pop-up. */
 function timersValid(resultEl) {
-  var os = $("offsleep").value.trim() || "0";
-  if (!/^\d+$/.test(os) || Number(os) > 1440) {
-    setResult(resultEl, "Blank screens timer: 0-1440 minutes.", "err");
+  var os = $("offsleep").value.trim() || "30";
+  var offMin = SAVED_UNLOCK ? 0 : 1;
+  if (!/^\d+$/.test(os) || Number(os) < offMin || Number(os) > 1440) {
+    setResult(resultEl, "Blank screens timer: " + offMin + "-1440 minutes.", "err");
     return false;
   }
   var ons = $("onsleep").value.trim() || "5";
@@ -538,8 +622,20 @@ function applySettings(resultEl) {
       if (yes) { doApply(resultEl, doff); }
       else {
         setDoff(SAVED_DOFF); enforceRule(false);
-        if (($("offsleep").value.trim() || "0") === SAVED_OFFSLEEP &&
+        if (($("offsleep").value.trim() || "30") === SAVED_OFFSLEEP &&
             ($("onsleep").value.trim() || "5") === SAVED_ONSLEEP) markClean("doff");
+        setResult(resultEl, "Cancelled: nothing was saved.");
+      }
+    });
+    return;
+  }
+  if (currentMode() === "off" && SAVED_MODE !== "off") {
+    confirmDialog("eyeoff").then(function (yes) {
+      if (yes) { doApply(resultEl, doff); }
+      else {
+        $("cb-sleep").checked = (SAVED_MODE === "sleep");
+        $("cb-displayoff").checked = (SAVED_MODE === "displayoff");
+        enforceRule(false);
         setResult(resultEl, "Cancelled: nothing was saved.");
       }
     });
@@ -556,9 +652,9 @@ function doApply(resultEl, doff) {
     setResult(resultEl, "Enter a delay between 15 and 600 seconds.", "err");
     return;
   }
-  var esd = SAVED_ESD;   /* ESD is a developer option with its own Save */
+  var esd = "0";   /* v1.x positional argument, ignored by v2 */
   if (!timersValid(resultEl)) return;
-  var os = $("offsleep").value.trim() || "0";
+  var os = $("offsleep").value.trim() || "30";
   var ons = $("onsleep").value.trim() || "5";
   setBusy(true);
   setResult(resultEl, "Applying...");
@@ -570,9 +666,9 @@ function doApply(resultEl, doff) {
     if (r.errno === 0 && s.ok === "1") {
       /* One Apply saves both the eye-loss and the take-off section. */
       markClean("eye"); markClean("doff");
-      setResult(resultEl, "Saved." + (s.pid ? (" Watcher running (pid " + s.pid + ").")
-                                            : " Watcher not running (paused)."), "ok");
+      setResult(resultEl, "Saved." + startText(s), "ok");
       if (typeof ksu !== "undefined" && ksu.toast) ksu.toast("Saved");
+      laterRefresh();
     } else {
       setResult(resultEl, "Failed: " + (s.error || r.stderr || ("exit " + r.errno)), "err");
     }
@@ -589,9 +685,9 @@ function saveDev(reset) {
     return;
   }
   var ap = reset ? "0" : $("opt-anypair").value;
-  var esd = reset ? "0" : $("opt-esd").value;
+  var fsl = reset ? "1" : $("opt-failsleep").value;
   var tu = reset ? "0" : $("opt-timerunlock").value;
-  var cmd = "sh " + MOD + "/webui.sh opt doffdelay=" + dd + " anypair=" + ap + " esd=" + esd +
+  var cmd = "sh " + MOD + "/webui.sh opt doffdelay=" + dd + " failsleep=" + fsl + " anypair=" + ap +
             " timerunlock=" + tu;
   if (tu === "1" && !SAVED_UNLOCK) {
     /* Newly unlocking: the disclaimer dialog must be accepted first. */
@@ -614,9 +710,9 @@ function sendDev(cmd, reset) {
     var s = parseKV(r.stdout);
     if (r.errno === 0 && s.ok === "1") {
       markClean("dev");
-      setResult($("dev-result"), (reset ? "Defaults restored." : "Saved.") +
-        (s.pid ? (" Watcher running (pid " + s.pid + ").") : " Watcher not running (paused)."), "ok");
+      setResult($("dev-result"), (reset ? "Defaults restored." : "Saved.") + startText(s), "ok");
       if (typeof ksu !== "undefined" && ksu.toast) ksu.toast("Saved");
+      laterRefresh();
     } else {
       setResult($("dev-result"), "Failed: " + (s.error || r.stderr || ("exit " + r.errno)), "err");
     }
@@ -633,9 +729,11 @@ function watcherAction(verb, busyText, okText) {
   ksuExec("sh " + MOD + "/webui.sh " + verb).then(function (r) {
     var s = parseKV(r.stdout);
     if (r.errno === 0 && s.ok === "1") {
-      $("act-result").textContent = okText + (s.pid ? (" (pid " + s.pid + ").") : "");
+      var t = (typeof okText === "function") ? okText(s) : okText;
+      $("act-result").textContent = t;
       $("act-result").className = "hint ok";
-      if (typeof ksu !== "undefined" && ksu.toast) ksu.toast(okText);
+      if (typeof ksu !== "undefined" && ksu.toast) ksu.toast(t);
+      laterRefresh();
     } else {
       $("act-result").textContent = "Failed: " + (s.error || r.stderr || ("exit " + r.errno));
       $("act-result").className = "hint err";
@@ -652,8 +750,7 @@ function exportLogs() {
   ksuExec("sh " + MOD + "/webui.sh exportlog").then(function (r) {
     var s = parseKV(r.stdout);
     if (r.errno === 0 && Number(s.ok) > 0) {
-      $("act-result").textContent = "Copied " + s.ok + " file(s) to " + (s.dir || "/sdcard/Download") +
-        " (gxr-display-off-log.txt and gxr-display-off-log-previous.txt).";
+      $("act-result").textContent = "Copied " + s.ok + " file(s) to " + (s.dir || "/sdcard/Download/gxr-display-off-logs") + ".";
       $("act-result").className = "hint ok";
     } else {
       $("act-result").textContent = "Failed: " + (s.error || r.stderr || ("exit " + r.errno));
@@ -686,7 +783,7 @@ document.addEventListener("DOMContentLoaded", function () {
   /* Any edit: clear the saved messages and mark that card unsaved. */
   [["eye", ["cb-sleep", "cb-displayoff", "delay"]],
    ["doff", ["cb-doff-sleep", "cb-doff-displayoff", "offsleep", "onsleep"]],
-   ["dev", ["opt-doffdelay", "opt-anypair", "opt-esd", "opt-timerunlock"]]].forEach(function (g) {
+   ["dev", ["opt-doffdelay", "opt-failsleep", "opt-anypair", "opt-timerunlock"]]].forEach(function (g) {
     g[1].forEach(function (id) {
       ["input", "change"].forEach(function (ev) {
         $(id).addEventListener(ev, function () { markDirty(g[0]); });
@@ -700,16 +797,23 @@ document.addEventListener("DOMContentLoaded", function () {
   $("offsleep").addEventListener("input", updateSubOpt);
   $("onsleep").addEventListener("input", updateSubOpt);
   $("btn-apply").addEventListener("click", function () { applySettings($("save-result")); });
-  $("btn-refresh").addEventListener("click", refresh);
+  $("btn-refresh").addEventListener("click", function () { refresh(); });
   $("btn-pause").addEventListener("click", function () {
-    watcherAction("pause", "Stopping the watcher and restoring the displays...",
-                  "Paused: the watcher is stopped and the displays are restored");
+    watcherAction("pause", "Stopping the watcher and turning the screens on...",
+                  "Paused: the watcher is stopped, stock sleep is back and the screens are on");
   });
   $("btn-resume").addEventListener("click", function () {
-    watcherAction("resume", "Starting the watcher...", "Resumed: the watcher is running");
+    watcherAction("resume", "Starting the watcher...", function (s) { return "Resumed." + startText(s); });
   });
   $("btn-restore").addEventListener("click", function () {
-    watcherAction("restore", "Unblanking both panels...", "Both panels restored (DCS 0x29 sent)");
+    watcherAction("restore", "Turning the screens on...", function (s) {
+      var t = { on: "Screens on.", asleep: "The headset is asleep: it turns the screens on itself when it wakes.",
+                untouched: "The module had not turned the screens off: nothing to do.",
+                failed: "Could not switch them on directly; sent sleep + wake so the system turns them on." }[s.screens] ||
+              ("Result: " + (s.screens || "unknown") + ".");
+      if (s.running === "1") t += " The watcher turns them off again if that is still wanted.";
+      return t;
+    });
   });
   $("btn-export").addEventListener("click", exportLogs);
   refresh();

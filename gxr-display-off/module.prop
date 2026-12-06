@@ -1,6 +1,6 @@
 id=gxr-display-off
 name=Galaxy XR display-off
-version=v1.1.0
-versionCode=7
+version=v2.0.0
+versionCode=20
 author=compdoge
-description=Choose what happens when your eyes are gone and when you take the headset off: sleep, blank both panels while staying awake, or nothing. Off-head sleep timers, live WebUI settings. Tested on I610UEU2AZF3. Installs disabled; enable it in the Manager.
+description=Choose when the Galaxy XR sleeps, or turn the screens off instead (eyes gone or headset taken off). Screens go dark through SurfaceFlinger, headset stays awake. Defaults = stock. Needs root on every boot. Installs disabled; enable it in the Manager.

@@ -1,9 +1,4 @@
-# Allow the KernelSU root domain to use the debugfs DSI tx_cmd nodes and the
-# panel esd_check sysfs nodes used by gxr-display-off.
-#
-# Needed only if SELinux is Enforcing and the ksu domain is not already
-# permitted. If a type is unknown the rule is ignored (KernelSU logs it) and
-# nothing breaks.
-allow ksu debugfs:dir { search read open getattr };
-allow ksu debugfs:file { read write open getattr };
-allow ksu sysfs:file { read write open getattr };
+# gxr-display-off v2 needs no extra SELinux rules: it reads the DRM dpms sysfs
+# nodes and talks to SurfaceFlinger from app_process, both allowed for the
+# KernelSU root domain. Kept as a harmless placeholder (read-only sysfs).
+allow ksu sysfs:file { read open getattr };

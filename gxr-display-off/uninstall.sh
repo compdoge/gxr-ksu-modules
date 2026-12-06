@@ -1,33 +1,41 @@
 #!/system/bin/sh
 # gxr-display-off - KernelSU module uninstall.
 #
-# Stop the watcher (supervisor first, or it would just restart watch.sh), then
-# fail-safe restore both panels (DCS 0x29) and re-enable esd_check so the
-# displays are never left blanked.
+# Stop the watcher (supervisor first, or it would just restart watch.sh), turn
+# the screens on if the module left them off, and hand the stock take-off
+# sleep and eye-sleep back.
 MODDIR=${0%/*}
 [ -f "$MODDIR/module.prop" ] || MODDIR=/data/adb/modules/gxr-display-off
+case "$MODDIR" in /*) ;; *) MODDIR=$(cd "$MODDIR" 2>/dev/null && pwd) ;; esac
 
-LEFT=/sys/kernel/debug/dri/0/DSI-1/tx_cmd
-RIGHT=/sys/kernel/debug/dri/1/DSI-2/tx_cmd
-ESD_L=/sys/devices/virtual/lcd/panel/esd_check
-ESD_R=/sys/devices/virtual/lcd/panel1/esd_check
-ON="0x39 0x01 0x00 0x00 0x00 0x00 0x01 0x29"
-
-pkill -f "$MODDIR/supervise.sh --loop" 2>/dev/null
+pkill -f "$MODDIR/supervise.sh" 2>/dev/null
 sleep 1
 pkill -f "$MODDIR/watch.sh" 2>/dev/null
 sleep 1
+# screens on (only if the module left them off and the headset is awake)
+sh "$MODDIR/supervise.sh" --restore >/dev/null 2>&1
+pkill -f "gxr-display-off-sfd" 2>/dev/null
 
-echo "$ON" > "$LEFT" 2>/dev/null
-echo "$ON" > "$RIGHT" 2>/dev/null
-echo 1 > "$ESD_L" 2>/dev/null
-echo 1 > "$ESD_R" 2>/dev/null
+T=/data/local/tmp/gxr-display-off
+rm -f $T.pipe $T.pid $T.body $T.state $T.state.unknown $T.awake $T.screen \
+      $T.panel $T.hb $T.shutdown $T.sfin $T.sfout $T.body.tmp* $T.state.tmp \
+      $T.awake.tmp* $T.screen.tmp $T.txr 2>/dev/null
+rm -rf $T.lock 2>/dev/null
 
-rm -f /data/local/tmp/gxr-display-off.pipe /data/local/tmp/gxr-display-off.pid \
-      /data/local/tmp/gxr-display-off.body 2>/dev/null
-
-# Hand the take-off (doff) sleep back to the system, live: the module may have
-# set Settings.System doff_screen_timeout_ms=0, which persists across reboots.
+# Hand the take-off (doff) sleep back to the system. KernelSU may run this in
+# post-fs-data, while system_server is NOT running, so `settings` can fail
+# here; the watcher normally clears it when the module is marked for removal,
+# and a detached helper retries once the framework is up (up to ~10 min).
 settings delete system doff_screen_timeout_ms >/dev/null 2>&1
-# Give the eye-sleep back to SystemUI (its default is true).
 setprop debug.ix.sysui.eyes_monitor.enabled true 2>/dev/null
+setsid sh -c '
+  i=0
+  while [ "$i" -lt 120 ]; do
+    if [ "$(getprop sys.boot_completed)" = "1" ]; then
+      settings delete system doff_screen_timeout_ms >/dev/null 2>&1
+      setprop debug.ix.sysui.eyes_monitor.enabled true 2>/dev/null
+      [ "$(settings get system doff_screen_timeout_ms 2>/dev/null)" = "null" ] && exit 0
+    fi
+    i=$((i + 1)); sleep 5
+  done
+' >/dev/null 2>&1 < /dev/null &

@@ -77,6 +77,17 @@ kill_leftovers() {
   pkill -f "gxr-display-off-sfd" 2>/dev/null
   pkill -f "com.gxr.displayoff.Sfd" 2>/dev/null
 }
+# stale_watch: a clean watcher stop removes its pid file, so a leftover one
+# means the watcher died hard (kill -9, killed with its supervisor). Its eye
+# state may be hours old: mark it unknown so the next watcher waits for a
+# real eye line instead of acting on it.
+stale_watch() {
+  [ -f "$PIDF" ] || return 0
+  : > /data/local/tmp/gxr-display-off.state.unknown 2>/dev/null
+  rm -f "$PIDF" 2>/dev/null
+}
+# uptime in whole seconds (immune to wall-clock steps)
+up_s() { cut -d. -f1 /proc/uptime 2>/dev/null; }
 
 # ---- restore mode: "supervise.sh --restore [all]" ----
 if [ "$1" = "--restore" ]; then
@@ -92,16 +103,17 @@ if [ "$1" = "--loop" ]; then
   delay=2
   fails=0
   while :; do
-    started=$(date +%s)
+    started=$(up_s)
     "$@" </dev/null >> "$LOG" 2>&1
     rc=$?
+    stale_watch
     kill_leftovers
     restore_now
     if stopped; then
       echo "$(date '+%Y-%m-%d %H:%M:%S') supervisor: paused/disabled/removed - not restarting" >> "$LOG"
       exit 0
     fi
-    ran=$(( $(date +%s) - started ))
+    ran=$(( $(up_s) - started ))
     if [ "$ran" -ge 60 ]; then delay=2; fails=0; else fails=$(( fails + 1 )); fi
     if [ "$fails" -ge 15 ]; then
       echo "$(date '+%Y-%m-%d %H:%M:%S') supervisor: watcher failed to stay up ${fails} times; giving up (screens restored, stock behaviour back)" >> "$LOG"
@@ -113,6 +125,21 @@ if [ "$1" = "--loop" ]; then
     [ "$delay" -gt 60 ] && delay=60
   done
 fi
+
+# ---- leave the caller's cgroup, before anything else ----
+# Started from the KernelSU Manager WebUI, this shell sits in the Manager app's
+# cgroup (0::/uid_<app>/pid_<n>, cpuset
+# apps/background); when the Manager is closed or swiped away, Android kills
+# that whole group, and the supervisor, watcher and helper would die with it
+# (setsid does not help). Boot-started processes live in the root groups;
+# move there before the lock wait, the old watcher's stop and the restore,
+# so a Manager kill mid-start cannot leave the module stopped or half-started;
+# everything started below inherits the root groups.
+for f in /sys/fs/cgroup/cgroup.procs /dev/cpuset/cgroup.procs /dev/cpuctl/cgroup.procs \
+         /acct/cgroup.procs /dev/cg2_bpf/cgroup.procs; do
+  [ -w "$f" ] && echo "$$" > "$f" 2>/dev/null
+done
+CG_NOTE=$(grep '^0::' /proc/$$/cgroup 2>/dev/null)
 
 # ---- one start at a time (boot, WebUI and ADB may race) ----
 # The lock holds its owner's pid. It is stale only when that owner is gone
@@ -155,6 +182,7 @@ done
 # still there after 10 s (stalled cleanup): end it, so a late cleanup cannot
 # undo the new watcher
 pkill -9 -f "$MODDIR/watch.sh" 2>/dev/null
+stale_watch
 kill_leftovers
 restore_now
 
@@ -168,6 +196,7 @@ if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null)" -gt 1048576 ]; then
   mv -f "$LOG.2" "$LOG.3" 2>/dev/null; mv -f "$LOG.1" "$LOG.2" 2>/dev/null; mv -f "$LOG" "$LOG.1"
 fi
 echo "$(date '+%Y-%m-%d %H:%M:%S') ======== watcher (re)start requested ========" >> "$LOG"
+echo "$(date '+%Y-%m-%d %H:%M:%S') supervisor: cgroup ${CG_NOTE:-unknown}" >> "$LOG"
 
 setsid sh "$MODDIR/supervise.sh" --loop sh "$MODDIR/watch.sh" &
 sleep 1

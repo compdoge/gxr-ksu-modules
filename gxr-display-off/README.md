@@ -1,7 +1,7 @@
 # `gxr-display-off` - Galaxy XR display-off (KernelSU module)
 
-**Status: v2.0.0, confirmed working, live, on the owner's headset
-(I610UEU2AZF3).** The SurfaceFlinger switch takes about 180 ms (screens off) and
+**Status: v2.0.1 (v2.0.0 confirmed working live on the owner's headset,
+I610UEU2AZF3; v2.0.1 adds lifecycle fixes).** The SurfaceFlinger switch takes about 180 ms (screens off) and
 500 ms (screens on) in desk tests. v1.4.3 and older used raw panel commands and
 are gone (see History).
 
@@ -316,7 +316,11 @@ and enforces the priority rule (unless `anypair`=1).
 `set`, `opt` and `resume` return at once (`starting=1`, or `blocked=1` when the
 module is disabled in the Manager); the watcher (re)starts in the background
 within ~2-12 s. Starts are serialised by a lock
-(`/data/local/tmp/gxr-display-off.lock`).
+(`/data/local/tmp/gxr-display-off.lock`). A start (and Pause) first moves itself
+out of the KernelSU Manager's cgroup into the root groups, like a boot-started
+process: the Manager's root shell lives in the app's cgroup, which Android
+freezes when the Manager leaves the screen and kills when it is closed or swiped
+away, taking anything still inside with it.
 
 ## WebUI
 
@@ -422,6 +426,16 @@ by later restarts, so the cause could not be reconstructed.
   (only your eye setting decides; no worn no-eyes cap). New blank engine
   (verified, retried, blame, `failsleep`); `settle` and `esd` removed,
   `failsleep` added.
+- **v2.0.1** - lifecycle fixes from a KernelSU / lifecycle audit. A watcher
+  started from the WebUI no longer dies (or freezes) with the KernelSU Manager:
+  starts and Pause leave the Manager's cgroup first. After a hard kill the next
+  watcher no longer trusts the old eye state; the WebUI shows body / eyes as
+  unknown while no watcher runs and no longer mistakes a reused pid for the
+  watcher. Updating a disabled module keeps it disabled (KernelSU's installer
+  deletes the old `disable` file); a second install before the reboot still
+  installs disabled. `service.sh` always exits 0 (KernelSU skips a failed
+  `service.sh` until a full reboot); `uninstall.sh` skips the screen restore
+  when Android is not running; the respawn loop uses uptime, not the clock.
 
 ## Manual recovery
 
@@ -468,7 +482,15 @@ full reboot.
 - The eye signal only emits on **state change**, so a watcher started while
   the eyes are already absent waits for the next change. Off-head is
   re-detected within ~1 s from the stock "still interactive" line.
-- Open points (v2.0.0): how fast "eyes open -> screens on"
+- On KernelSU-GXR a soft reboot does not run `service.sh` again while the
+  boot-started watcher is still alive (ksud waits for all of the script's
+  children); the running watcher just carries on. After an update the old
+  watcher is stopped by `customize.sh`, so the next soft reboot starts the
+  new one.
+- If the supervisor and the watcher are killed together (only possible by
+  hand now), nothing restores the stock take-off sleep or the eye-sleep
+  property until the next start, Pause or uninstall.
+- Open points (v2.0.x): how fast "eyes open -> screens on"
   feels in practice, and battery use while blanked.
 
 ## Packaging
@@ -477,7 +499,7 @@ full reboot.
 **forward-slash** entry names and `module.prop` at the zip root:
 
 ```sh
-python tools/make_module_zip.py gxr-display-off dist/gxr-display-off-v2.0.0.zip
+python tools/make_module_zip.py gxr-display-off dist/gxr-display-off-v2.0.1.zip
 ```
 
 Windows zip tools (Compress-Archive, `ZipFile.CreateFromDirectory`) write

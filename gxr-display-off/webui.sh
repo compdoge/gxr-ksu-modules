@@ -35,7 +35,8 @@ start_watcher() {
 
 watcher_pid() {
   p=$(cat "$PIDF" 2>/dev/null)
-  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo "$p"; fi
+  # the pid must still be our watcher (a stale pid file can name a reused pid)
+  if [ -n "$p" ] && grep -q watch.sh "/proc/$p/cmdline" 2>/dev/null; then echo "$p"; fi
 }
 
 # strength <mode>: sleep 2 > displayoff 1 > off 0 (priority rule: take-off must
@@ -135,6 +136,10 @@ case "$1" in
     aw=1; [ -f "$AWAKEF" ] && read aw _ < "$AWAKEF" 2>/dev/null
     now=$(mono)
     sf=$(numz "$sf"); [ -n "$sf" ] || sf=0
+    # no watcher and no supervisor: the saved body / eye state is stale
+    if [ -z "$(watcher_pid)" ] && ! pgrep -f "$MODDIR/supervise.sh --loop" >/dev/null 2>&1; then
+      bodys=unknown; eye=unknown; present=""; body=""
+    fi
     if [ "$aw" = "0" ]; then panel=asleep
     elif [ "$so" = "1" ] && [ "$sc" = "1" ]; then panel=blanked
     elif [ "$sf" -gt 0 ] && [ -n "$(watcher_pid)" ]; then panel=failing
@@ -332,6 +337,13 @@ case "$1" in
     # alone would just make it respawn), then the watcher; wait for its own
     # cleanup, then restore the displays and hand stock behaviour back.
     : > "$PAUSED"
+    # leave the Manager app's cgroup first: if the Manager is closed mid-pause,
+    # Android kills that group, and a pause cut off after the supervisor kill
+    # would leave the watcher running unsupervised (see supervise.sh)
+    for f in /sys/fs/cgroup/cgroup.procs /dev/cpuset/cgroup.procs /dev/cpuctl/cgroup.procs \
+             /acct/cgroup.procs /dev/cg2_bpf/cgroup.procs; do
+      [ -w "$f" ] && echo "$$" > "$f" 2>/dev/null
+    done
     pkill -f "$MODDIR/supervise.sh" 2>/dev/null
     sleep 1
     pkill -f "$MODDIR/watch.sh" 2>/dev/null

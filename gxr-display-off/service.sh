@@ -7,7 +7,7 @@
 MODDIR=${0%/*}
 [ -f "$MODDIR/module.prop" ] || MODDIR=/data/adb/modules/gxr-display-off
 
-# late_start can be very early; give SystemUI/logcat/surfaceflinger a moment.
+# Give SystemUI/logcat/surfaceflinger a moment after the (soft) reboot.
 sleep 8
 
 # A reboot always brings the module up: a WebUI "Pause" lasts until Resume or
@@ -24,3 +24,6 @@ rm -f /data/local/tmp/gxr-display-off.state /data/local/tmp/gxr-display-off.body
 rmdir /data/local/tmp/gxr-display-off.lock 2>/dev/null
 
 sh "$MODDIR/supervise.sh"
+# Always succeed: KernelSU refuses to run a service.sh that failed last time
+# until a full reboot.
+exit 0

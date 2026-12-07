@@ -19,7 +19,10 @@ set_perm $MODPATH/sfd.dex       0 0 0644
 OLD=/data/adb/modules/gxr-display-off
 KEPT=
 FRESH=1
-if [ -n "$MODPATH" ] && [ -d "$MODPATH" ] && [ -d "$OLD" ]; then
+# An installed module has its scripts; a dir holding only module.prop + update
+# is the placeholder KernelSU leaves for an install still waiting for its
+# reboot (a second install before rebooting is still a fresh install).
+if [ -n "$MODPATH" ] && [ -d "$MODPATH" ] && [ -f "$OLD/service.sh" ]; then
   FRESH=0
   for f in mode delay doff anypair doffdelay offsleep onsleep timerunlock failsleep; do
     if [ -f "$OLD/$f" ] && [ ! -e "$MODPATH/$f" ]; then
@@ -41,8 +44,11 @@ if [ -n "$MODPATH" ] && [ -d "$MODPATH" ] && [ -d "$OLD" ]; then
   fi
 fi
 # A fresh install starts DISABLED: the user enables it in the Manager when ready.
-# (An upgrade keeps the current enabled/disabled state.)
+# An upgrade keeps the current enabled/disabled state. KernelSU does not do
+# that by itself: after this script its installer deletes the old module's
+# disable file, so the new module would come up enabled. Carry it over here.
 [ "$FRESH" = "1" ] && [ -n "$MODPATH" ] && : > "$MODPATH/disable" 2>/dev/null
+[ "$FRESH" = "0" ] && [ -f "$OLD/disable" ] && : > "$MODPATH/disable" 2>/dev/null
 
 # Kill any watcher/supervisor still running from an OLDER module version so it
 # cannot keep blanking after an in-place update. v1.x blanked with raw panel

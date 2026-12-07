@@ -12,8 +12,11 @@ pkill -f "$MODDIR/supervise.sh" 2>/dev/null
 sleep 1
 pkill -f "$MODDIR/watch.sh" 2>/dev/null
 sleep 1
-# screens on (only if the module left them off and the headset is awake)
-sh "$MODDIR/supervise.sh" --restore >/dev/null 2>&1
+# screens on (only if the module left them off and the headset is awake).
+# KernelSU runs this in the post-fs-data step of the next soft reboot, with
+# Android stopped: no system_server means nothing to restore (the reboot
+# powers the screens on), and the SurfaceFlinger call would only wait.
+pidof system_server >/dev/null 2>&1 && sh "$MODDIR/supervise.sh" --restore >/dev/null 2>&1
 pkill -f "gxr-display-off-sfd" 2>/dev/null
 
 T=/data/local/tmp/gxr-display-off

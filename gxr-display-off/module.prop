@@ -1,6 +1,6 @@
 id=gxr-display-off
 name=Galaxy XR display-off
-version=v2.0.0
-versionCode=20
+version=v2.0.1
+versionCode=21
 author=compdoge
 description=Choose when the Galaxy XR sleeps, or turn the screens off instead (eyes gone or headset taken off). Screens go dark through SurfaceFlinger, headset stays awake. Defaults = stock. Needs root on every boot. Installs disabled; enable it in the Manager.

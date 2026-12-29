@@ -11,5 +11,8 @@
   },
   "gxr-fanctl-focus": {
     "repository": "compdoge/gxr-ksu-modules"
+  },
+  "gxr-time-keeper": {
+    "repository": "compdoge/gxr-ksu-modules"
   }
 }

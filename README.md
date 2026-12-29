@@ -14,6 +14,7 @@ The current contents are:
 | `gxr-display-off` - Galaxy XR display-off | Sleeps the system or blanks both panels when the wearer's eyes are gone and when the headset is taken off, with off-head sleep timers; WebUI to pick the behaviour. | this repo: [`gxr-display-off/`](gxr-display-off) |
 | `gxr-handtracking-toggle` - Galaxy XR hand tracking toggle | The Manager Action button live-patches `surfaceflinger`'s own memory so the headset cannot switch its active input mode to HAND. Confirmed live: controllers keep tracking through a grip release while enabled. | this repo: [`gxr-handtracking-toggle/`](gxr-handtracking-toggle) |
 | `gxr-fanctl-focus` - Galaxy XR Fan Control (focus) | Fork of BreadDoesStuff's `gxr-fanctl`: fans at max only while Steam Link or Virtual Desktop is focused, stock Samsung fan curve otherwise. WebUI included. | this repo: [`gxr-fanctl-focus/`](gxr-fanctl-focus) |
+| `gxr-time-keeper` - Galaxy XR time keeper | The headset forgets the time when its battery is unplugged and boots at the firmware build date until it gets Wi-Fi. Saves the clock every minute; the Manager Action button sets it back to the last saved time, offline. | this repo: [`gxr-time-keeper/`](gxr-time-keeper) |
 
 ## Requirements
 
@@ -42,7 +43,8 @@ module is offered as an update.
 
 ## Modules whose source lives here
 
-`gxr-display-off`, `gxr-handtracking-toggle` and `gxr-fanctl-focus` are
+`gxr-display-off`, `gxr-handtracking-toggle`, `gxr-fanctl-focus` and
+`gxr-time-keeper` are
 developed in this repository, not in a separate one. All have a published
 release and are already in `modules.json`, picked up automatically by the
 module source above.
@@ -57,7 +59,8 @@ will not show a module's WebUI if `webroot/index.html` is stored with a
 backslash, which is what Windows ZIP tools write). See each module's own
 README ([`gxr-display-off/README.md`](gxr-display-off/README.md),
 [`gxr-handtracking-toggle/README.md`](gxr-handtracking-toggle/README.md),
-[`gxr-fanctl-focus/README.md`](gxr-fanctl-focus/README.md)) for
+[`gxr-fanctl-focus/README.md`](gxr-fanctl-focus/README.md),
+[`gxr-time-keeper/README.md`](gxr-time-keeper/README.md)) for
 details and recovery.
 
 ## License

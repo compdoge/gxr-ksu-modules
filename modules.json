@@ -24,6 +24,12 @@
       "name": "Galaxy XR Fan Control (focus)",
       "description": "Fans at max only while Steam Link or Virtual Desktop is the focused app; stock Samsung fan curve otherwise. WebUI included. Fork of BreadDoesStuff's gxr-fanctl - disable that one first.",
       "updateJson": "https://raw.githubusercontent.com/compdoge/gxr-ksu-modules/main/modules/gxr-fanctl-focus/update.json"
+    },
+    {
+      "id": "gxr-time-keeper",
+      "name": "Galaxy XR time keeper",
+      "description": "The headset forgets the time when its battery is unplugged and boots at the firmware build date until it gets Wi-Fi. Saves the clock every minute; the Action button sets it back to the last saved time, offline (fixes e.g. YouTube downloads that refuse to play).",
+      "updateJson": "https://raw.githubusercontent.com/compdoge/gxr-ksu-modules/main/modules/gxr-time-keeper/update.json"
     }
   ]
 }
